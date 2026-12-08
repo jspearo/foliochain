@@ -731,7 +731,7 @@ def test_resume_after_a_failure_during_packaging(tmp_path, uninterrupted):
     assert not (tmp_path / OUT / "package").exists() and len(list((tmp_path / OUT / "package.partial").iterdir())) == 2
     code, out, err = run_cli(tmp_path, FakeVisionModel(answers=demo_answers()), "")
     assert code == 0, err
-    latest = latest_report(reports_dir(tmp_path))
+    latest = latest_report(reports_dir(tmp_path), workdir=tmp_path)
     assert latest.number == 2
     assert sorted(p.name for p in reports_dir(tmp_path).iterdir()) == [
         "report-001.json",
@@ -809,12 +809,12 @@ def test_a_finished_checkpoint_without_a_report_writes_the_report_again(tmp_path
     code, out, err = run_cli(tmp_path, model, "", demo=False)
     assert code == 0, err
     assert "writing the report again" in out
-    assert latest_report(reports_dir(tmp_path)).number == 2 and len(model.calls) == calls
+    assert latest_report(reports_dir(tmp_path), workdir=tmp_path).number == 2 and len(model.calls) == calls
     assert comparable(latest_json(tmp_path)) == comparable(
         json.loads((reports_dir(tmp_path) / "report-001.json").read_text())
     )
     assert run_cli(tmp_path, model, "", demo=False)[0] == 0
-    assert latest_report(reports_dir(tmp_path)).number == 2  # finished now: nothing is written again
+    assert latest_report(reports_dir(tmp_path), workdir=tmp_path).number == 2  # finished now: nothing is written again
 
 
 def test_a_crash_inside_a_package_write_resumes_without_manual_cleanup(tmp_path, monkeypatch):
@@ -865,11 +865,13 @@ def test_a_failed_report_write_exits_4_and_a_rerun_writes_a_newer_revision(tmp_p
     boxes = toolbox_factory(FailingToolBox, tool=t.WRITE_FILE, when=lambda a: a["path"].endswith("report-001.json"))
     code, _, err = run_cli(tmp_path, model, "approve\n", demo=False, tools=boxes)
     assert code == 4 and "step report failed" in err and "injected failure in write_new_file" in err
-    assert latest_report(reports_dir(tmp_path)).number == 2  # 001 is incomplete, 002 is the failure revision
+    assert (
+        latest_report(reports_dir(tmp_path), workdir=tmp_path).number == 2
+    )  # 001 is incomplete, 002 is the failure revision
     assert latest_json(tmp_path)["run"]["failed_step"] == "report"
     code, _, err = run_cli(tmp_path, model, "", demo=False)
     assert code == 0, err
-    assert latest_report(reports_dir(tmp_path)).number == 3
+    assert latest_report(reports_dir(tmp_path), workdir=tmp_path).number == 3
     assert latest_json(tmp_path)["run"]["status"] == "completed"
     assert {p.name for p in reports_dir(tmp_path).iterdir()} == {
         "report-001.md",
@@ -894,7 +896,7 @@ def test_when_no_report_can_be_written_the_error_goes_to_stderr(tmp_path):
                            tools=toolbox_factory(NoWrites))  # fmt: skip
     assert code == 4
     assert "step report failed" in err and "writing the failure report failed" in err
-    assert latest_report(reports_dir(tmp_path)) is None
+    assert latest_report(reports_dir(tmp_path), workdir=tmp_path) is None
 
 
 def test_latest_report_skips_incomplete_revisions(tmp_path):
@@ -905,8 +907,58 @@ def test_latest_report_skips_incomplete_revisions(tmp_path):
     write(folder / "report-003.md", "# 3\n")
     write(folder / "report-003.json", "{broken")
     write(folder / "report-004.json", "{}\n")
-    assert latest_report(folder).number == 1
-    assert latest_report(tmp_path / "missing") is None
+    assert latest_report(folder, workdir=tmp_path).number == 1
+    assert latest_report("reports", workdir=tmp_path).number == 1
+    assert latest_report(tmp_path / "missing", workdir=tmp_path) is None
+
+
+@pytest.mark.parametrize("linked", ["json", "markdown"])
+def test_latest_report_never_follows_a_linked_report_file(tmp_path, linked):
+    workdir, folder = tmp_path / "work", tmp_path / "work" / "reports"
+    write(folder / "report-001.md", "# 1\n")
+    write(folder / "report-001.json", "{}\n")
+    outside = write(tmp_path / "outside.json", '{"planted": true}\n')
+    write(tmp_path / "outside.md", "# planted\n")
+    if linked == "json":
+        write(folder / "report-999.md", "# 999\n")
+        (folder / "report-999.json").symlink_to(outside)
+    else:
+        (folder / "report-999.md").symlink_to(tmp_path / "outside.md")
+        write(folder / "report-999.json", "{}\n")
+    with opened_files() as opened:
+        assert latest_report(folder, workdir=workdir).number == 1
+    assert not any("report-999" in path or "outside" in path for path in opened)
+
+
+@pytest.mark.parametrize("where", ["reports", "output"])
+def test_latest_report_refuses_a_linked_reports_folder(tmp_path, where):
+    workdir, outside = tmp_path / "work", tmp_path / "outside"
+    write(outside / "report-001.md", "# planted\n")
+    write(outside / "report-001.json", "{}\n")
+    if where == "reports":
+        (workdir / "output" / MONTH).mkdir(parents=True)
+        (workdir / "output" / MONTH / "reports").symlink_to(outside, target_is_directory=True)
+    else:
+        (workdir / "elsewhere" / MONTH).mkdir(parents=True)
+        (workdir / "elsewhere" / MONTH / "reports").symlink_to(outside, target_is_directory=True)
+        (workdir / "output").symlink_to(workdir / "elsewhere", target_is_directory=True)
+    with opened_files() as opened:
+        assert latest_report(reports_dir(workdir), workdir=workdir) is None
+    assert not any("report-" in path or "outside" in path for path in opened)
+    assert latest_report(outside, workdir=workdir) is None  # a folder outside the working directory
+    assert latest_report("../outside", workdir=workdir) is None
+
+
+def test_a_finished_month_never_reports_a_planted_linked_revision(tmp_path):
+    code, _, _ = run_cli(tmp_path / "work", FakeVisionModel(answers=demo_answers()), "approve\n")
+    assert code == 0
+    outside = write(tmp_path / "outside.json", '{"planted": true}\n')
+    write(reports_dir(tmp_path / "work") / "report-999.md", "# planted\n")
+    (reports_dir(tmp_path / "work") / "report-999.json").symlink_to(outside)
+    with opened_files() as opened:
+        code, out, _ = run_cli(tmp_path / "work", FakeVisionModel(), "")
+    assert code == 0 and f"{OUT}/reports/report-001.md" in out and "report-999" not in out
+    assert not any("report-999" in path or "outside" in path for path in opened)
 
 
 # Safety

@@ -158,7 +158,7 @@ def reports_dir(workdir: Path, month: str = MONTH) -> Path:
 def latest_json(workdir: Path, month: str = MONTH) -> dict[str, Any]:
     from foliochain.task3 import latest_report
 
-    latest = latest_report(reports_dir(workdir, month))
+    latest = latest_report(reports_dir(workdir, month), workdir=workdir)
     assert latest is not None
     return json.loads(latest.json.read_text())
 

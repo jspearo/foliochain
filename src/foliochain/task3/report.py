@@ -8,7 +8,9 @@ valid; :func:`latest_report` returns the complete revision with the highest numb
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -58,26 +60,75 @@ class ReportRevision:
     json: Path
 
 
-def latest_report(reports_dir: str | Path) -> ReportRevision | None:
-    """The complete revision with the highest number in ``reports_dir``, or ``None``; incomplete ones are skipped."""
-    folder = Path(reports_dir)
-    if not folder.is_dir():
+def latest_report(reports_dir: str | Path, *, workdir: str | Path) -> ReportRevision | None:
+    """The complete revision with the highest number in ``reports_dir``, or ``None``; incomplete ones are skipped.
+
+    The reports folder is confined to ``workdir`` and links are never followed: ``None`` when the folder, or any
+    folder between ``workdir`` and it, is a link or resolves outside ``workdir``; a report file that is a link or not
+    a regular file makes its revision incomplete. A planted ``report-999.json`` link is therefore never opened.
+    """
+    folder = _confined_folder(Path(reports_dir), Path(workdir))
+    if folder is None:
         return None
-    numbers = set()
-    for entry in folder.iterdir():
-        match = _REVISION_RE.fullmatch(entry.name)
-        if match:
-            numbers.add(int(match[1]))
+    try:
+        names = [entry.name for entry in os.scandir(folder)]
+    except OSError:
+        return None
+    numbers = {int(match[1]) for name in names if (match := _REVISION_RE.fullmatch(name))}
     for number in sorted(numbers, reverse=True):
         markdown, data = folder / f"report-{number:03d}.md", folder / f"report-{number:03d}.json"
-        if not (markdown.is_file() and data.is_file()):
+        if not _regular_file(markdown, folder):
             continue
         try:
-            json.loads(data.read_text(encoding="utf-8"))
+            json.loads(_read_regular_file(data, folder).decode("utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             continue
         return ReportRevision(number, markdown, data)
     return None
+
+
+def _confined_folder(reports_dir: Path, workdir: Path) -> Path | None:
+    """``reports_dir`` as a real folder inside ``workdir`` with no link on the way, or ``None``."""
+    try:
+        root = workdir.resolve(strict=True)
+    except OSError:
+        return None
+    if reports_dir.is_absolute():
+        for base in (workdir, root):
+            if reports_dir.is_relative_to(base):
+                relative = reports_dir.relative_to(base)
+                break
+        else:
+            return None
+    else:
+        relative = reports_dir
+    if any(part in ("", ".", "..") for part in relative.parts) or relative.anchor:
+        return None
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink() or current.is_junction() or not current.is_dir():
+            return None
+    return current if current.resolve() == current else None
+
+
+def _regular_file(path: Path, folder: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and path.resolve() == folder / path.name
+
+
+def _read_regular_file(path: Path, folder: Path) -> bytes:
+    """The bytes of a regular file directly in ``folder``; a link is refused, also one planted after the check."""
+    if not _regular_file(path, folder):
+        raise OSError(f"{path.name} is not a regular file")
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"{path.name} is not a regular file")
+        return handle.read()
 
 
 def next_revision(names: list[str]) -> int:

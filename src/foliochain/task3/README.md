@@ -157,7 +157,10 @@ retry would reject.
 Every run that reaches the `report` node or ends with a step failure writes the next revision
 `output/<YYYY-MM>/reports/report-NNN.md` and `report-NNN.json` (zero-padded, one more than the highest number of any
 report file, never overwriting one). A revision is **complete** when both files exist and the JSON is valid; the
-**latest** revision is the complete one with the highest number (`foliochain.task3.latest_report(reports_dir)`).
+**latest** revision is the complete one with the highest number
+(`foliochain.task3.latest_report(reports_dir, workdir=workdir)`). The function never follows a link: it returns
+`None` when the reports folder, or a folder between the working directory and it, is a link or resolves outside the
+working directory, and a report file that is a link or not a regular file makes its revision incomplete.
 
 `report-NNN.json`:
 

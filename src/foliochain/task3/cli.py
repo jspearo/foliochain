@@ -269,7 +269,7 @@ async def _set_aside_package(month: str, workdir_arg: Path, toolbox_factory: Too
 
 def _finished(io: _Io, values: dict[str, Any], reports_dir: Path, workdir: Path, *, already: bool) -> int:
     outcome = values.get("outcome", "completed")
-    latest = latest_report(reports_dir)
+    latest = latest_report(reports_dir, workdir=workdir)
     where = latest.markdown.relative_to(workdir).as_posix() if latest else "(no complete report found)"
     if already:
         io.say(f"Month {values.get('month')} is already finished ({outcome}). Latest report: {where}")
