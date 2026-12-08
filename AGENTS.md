@@ -43,6 +43,9 @@ CI (`.github/workflows/ci.yml`) runs the same; a PR without green CI is not merg
 - **English everywhere in the repo:** code, identifiers, logs, docs, READMEs (including the one for the
   lecturer), issues, PR titles and bodies, review comments, commit messages (imperative, first line up to
   72 characters, "why" in the body, `Closes #N` / `Related to #N`).
+- **No diacritics in any file:** no letters with diacritics (acute, caron, umlaut, ...) in file contents or file
+  names, including Czech or Slovak quotes and names (write them without diacritics, e.g. "Budoucnost je
+  tady"). `tests/test_no_diacritics.py` enforces it. Jano's decision 08.12.2026.
 - Messages to Jano outside the repo (chat, Slack) are in Slovak.
 
 ## Branches and PRs
@@ -53,6 +56,12 @@ CI (`.github/workflows/ci.yml`) runs the same; a PR without green CI is not merg
 - An idea out of scope → a new issue labelled `triage`, not silently in the same PR.
 - You cannot push `.github/workflows/` (loop PAT); make the change, verify it and say in the PR body that it
   waits for Jano.
+- Merge (Jano's decision 08.12.2026, [jopec-ops#200](https://github.com/jspearo/jopec-ops/pull/200)): the
+  `claude-agent` merge role merges every PR here after review OK on the current commit and green CI, also PRs
+  without `agent:loop` or from branches outside `claude/*` (e.g. Jano's own Claude Code sessions). Its HOLD does
+  not stop the merge; the reason goes to the PR and to Jano. Red CI is fixed, never merged: on loop PRs the loop
+  runs CI fix rounds; on other PRs the author of the branch fixes it. Still Jano's: `merge:jd`, `needs:jd`, a
+  conflict with `main`, a `.github/workflows/` change.
 
 ## Security and privacy (does not change without a `decision` issue)
 

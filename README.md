@@ -7,6 +7,7 @@ replace it later.
 - Assignments: [docs/assignments/](docs/assignments/README.md)
 - Analysis and plan: [docs/analysis.md](docs/analysis.md)
 - Rules for agents: [AGENTS.md](AGENTS.md)
+- Task 1, a script with Claude tool use: [src/foliochain/task1/](src/foliochain/task1/README.md)
 
 The work is tracked in the issues of this repo; implementation runs through the `claude-agent` loop.
 
@@ -86,7 +87,7 @@ Postgres with the demo month and LangFlow, started, stopped and reset with one P
 All tasks work on one **fictional** accounting month: invoices (PDF and photographed-receipt JPG), the `.eml`
 e-mails that carry them, the expected monthly suppliers and a `manifest.json` with the ground truth, including
 planted exceptions (a missing supplier, a duplicate invoice, a wrong VAT amount and an unexpected supplier). The same
-month and seed always give byte-identical files. Every name, address, identifier and amount is made up: IČO, DIČ and
+month and seed always give byte-identical files. Every name, address, identifier and amount is made up: ICO, DIC and
 IBAN deliberately fail their checksums, and all e-mail addresses and URLs use the reserved `.example` domain.
 
 Tasks generate the month themselves through the Python API, so nobody has to run anything first:
