@@ -6,7 +6,8 @@
 #   the API key go only into the environment block of the process being started (ProcessStartInfo.Environment).
 # - Secrets never go into process arguments; item data reaches bw through stdin only.
 # - bw output is captured and never written to a file. It is never printed, except the ids and revision dates of
-#   duplicate items, which Set-AnthropicKey.ps1 -RemoveDuplicates lists so that Jano can choose the one to keep.
+#   duplicate items, which Select-ItemToKeep lists (Set-AnthropicKey.ps1 -RemoveDuplicates, task2/stack.ps1 repair)
+#   so that Jano can choose the one to keep.
 # - A batch file (.cmd/.bat, such as the bw.cmd that npm installs on Windows) is started explicitly through cmd.exe
 #   and only with arguments that cmd.exe cannot reinterpret; see New-FoliochainStartInfo.
 # - Error messages are fixed texts; they never include bw output or exception messages that could quote it.
@@ -249,6 +250,34 @@ function Find-KeyItem {
     if ($matched.Count -eq 0) { return $null }
     Assert-LoginItem -Item $matched[0] -ItemName $ItemName
     $matched[0]
+}
+
+function Read-ItemChoice {
+    param([Parameter(Mandatory)][int]$Count)
+    Read-Host -Prompt "Number of the item to keep (1-$Count; Enter cancels)"
+}
+
+function Format-RevisionDate {
+    # bw gives an ISO date, which ConvertFrom-Json turns into a DateTime; anything else is not shown.
+    param($Value)
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC' }
+    'unknown'
+}
+
+function Select-ItemToKeep {
+    # Lists the duplicates by id and last change (never their contents) and returns the one Jano picks.
+    param([Parameter(Mandatory)][object[]]$Items, [Parameter(Mandatory)][string]$ItemName)
+    Write-Host "Bitwarden has $($Items.Count) items named '$ItemName':"
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $kind = if ($Items[$i]['type'] -eq $script:BwLoginItemType) { 'Login item' } else { 'not a Login item' }
+        Write-Host "  [$($i + 1)] id $($Items[$i]['id']), last changed $(Format-RevisionDate $Items[$i]['revisionDate']), $kind"
+    }
+    $choice = [string](Read-ItemChoice -Count $Items.Count)
+    $number = 0
+    if (-not [int]::TryParse($choice.Trim(), [ref]$number) -or $number -lt 1 -or $number -gt $Items.Count) {
+        throw (New-FoliochainError 'No item was selected; nothing was changed.')
+    }
+    $Items[$number - 1]
 }
 
 function Get-ItemPassword {

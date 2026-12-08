@@ -40,34 +40,6 @@ function Read-HiddenKey {
     [System.Net.NetworkCredential]::new('', $secure).Password
 }
 
-function Read-ItemChoice {
-    param([Parameter(Mandatory)][int]$Count)
-    Read-Host -Prompt "Number of the item to keep (1-$Count; Enter cancels)"
-}
-
-function Format-RevisionDate {
-    # bw gives an ISO date, which ConvertFrom-Json turns into a DateTime; anything else is not shown.
-    param($Value)
-    if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC' }
-    'unknown'
-}
-
-function Select-ItemToKeep {
-    # Lists the duplicates by id and last change (never their contents) and returns the one Jano picks.
-    param([Parameter(Mandatory)][object[]]$Items)
-    Write-Host "Bitwarden has $($Items.Count) items named '$ItemName':"
-    for ($i = 0; $i -lt $Items.Count; $i++) {
-        $kind = if ($Items[$i]['type'] -eq $script:BwLoginItemType) { 'Login item' } else { 'not a Login item' }
-        Write-Host "  [$($i + 1)] id $($Items[$i]['id']), last changed $(Format-RevisionDate $Items[$i]['revisionDate']), $kind"
-    }
-    $choice = [string](Read-ItemChoice -Count $Items.Count)
-    $number = 0
-    if (-not [int]::TryParse($choice.Trim(), [ref]$number) -or $number -lt 1 -or $number -gt $Items.Count) {
-        throw (New-FoliochainError 'No item was selected; nothing was changed.')
-    }
-    $Items[$number - 1]
-}
-
 $finished = $false
 try {
     Assert-FoliochainItemName $ItemName
@@ -82,7 +54,7 @@ try {
     $duplicates = @()
     if ($RemoveDuplicates) {
         $matched = Find-KeyItems -Bw $bw -ItemName $ItemName
-        $existing = if ($matched.Count -gt 1) { Select-ItemToKeep -Items $matched } elseif ($matched.Count -eq 1) { $matched[0] }
+        $existing = if ($matched.Count -gt 1) { Select-ItemToKeep -Items $matched -ItemName $ItemName } elseif ($matched.Count -eq 1) { $matched[0] }
         if ($existing) {
             Assert-LoginItem -Item $existing -ItemName $ItemName
             $duplicates = @($matched | Where-Object { $_['id'] -cne $existing['id'] })

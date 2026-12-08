@@ -299,11 +299,11 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
 
         It 'stops on <Case> without creating or replacing anything and without Docker' -ForEach @(
             # Discovery data: plain hashtables (the helpers do not exist yet when Pester discovers the tests).
-            @{ Case = 'duplicate items'; Pattern = 'items named'; Fakes = @{ Items = @(
+            @{ Case = 'duplicate items'; Pattern = 'items named .*Run: pwsh task2/stack.ps1 repair'; Fakes = @{ Items = @(
                         @{ id = 'item-a'; type = 1; name = 'foliochain/task2-postgres-admin'; login = @{ password = 'fictionalAdminPassword0123456789' } }
                         @{ id = 'item-b'; type = 1; name = 'foliochain/task2-postgres-admin'; login = @{ password = 'fictionalOldPassword0123456789ab' } }) }
             }
-            @{ Case = 'an item without a password'; Pattern = 'has no password'; Fakes = @{ Items = @(
+            @{ Case = 'an item without a password'; Pattern = 'has no password; nothing was changed\. Run: pwsh task2/stack.ps1 repair'; Fakes = @{ Items = @(
                         @{ id = 'item-a'; type = 1; name = 'foliochain/task2-postgres-reader'; login = @{ password = $null } }) }
             }
             @{ Case = 'a failed lookup'; Pattern = 'bw failed to list items'; Fakes = @{ Fail = @('list items'); Items = @() } }
@@ -311,7 +311,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             @{ Case = 'an item that is not a Login item'; Pattern = 'is not a Login item'; Fakes = @{ Items = @(
                         @{ id = 'item-a'; type = 2; name = 'foliochain/task2-postgres-admin'; login = @{ password = 'x' } }) }
             }
-            @{ Case = 'a password that is not printable ASCII'; Pattern = 'printable ASCII'; Fakes = @{ Items = @(
+            @{ Case = 'a password that is not printable ASCII'; Pattern = 'printable ASCII; nothing was changed\. Run: pwsh task2/stack.ps1 repair'; Fakes = @{ Items = @(
                         @{ id = 'item-a'; type = 1; name = 'foliochain/task2-postgres-admin'; login = @{ password = "fictional`npassword" } }) }
             }
             @{ Case = 'malformed list output'; Pattern = 'malformed output'; Fakes = @{ Items = @() }; ListOutput = 'not json' }
@@ -509,6 +509,120 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $r.ExitCode | Should -Be 0
             $r.Output | Should -Match 'Nothing to reset'
             (Get-State $DockerState).volumes | Should -HaveCount 1
+        }
+    }
+
+    Context 'repair' {
+        It 'keeps the chosen duplicate, trashes the others without Docker, and up then uses the kept password' {
+            New-Fakes -NoDocker -Items @(
+                (New-LoginItem $AdminItem $AdminPassword -Id 'item-a'),
+                (New-LoginItem $AdminItem $OldPassword -Id 'item-b'),
+                (New-LoginItem $ReaderItem $ReaderPassword -Id 'item-r'))
+            Mock Read-ItemChoice { '2' }
+            $r = Invoke-Stack @('repair')
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match "Bitwarden has 2 items named '$([regex]::Escape($AdminItem))'"
+            $r.Output | Should -Match '\[1\] id item-a, last changed unknown, Login item'
+            $r.Output | Should -Match "Repaired Bitwarden item '$([regex]::Escape($AdminItem))': 1 duplicate item\(s\) moved to the Bitwarden trash"
+            $r.Output | Should -Match "Bitwarden item '$([regex]::Escape($ReaderItem))' is fine"
+            $r.Output | Should -Match 'Run pwsh task2/stack.ps1 up'
+            Should -Invoke Read-ItemChoice -Times 1 -Exactly -ParameterFilter { $Count -eq 2 }
+            Get-BwCommands | Should -Contain 'delete item item-a'
+            @(Get-BwCommands | Where-Object { $_ -like 'create*' -or $_ -like 'edit*' }) | Should -HaveCount 0
+            ((Get-State $BwState).items | ForEach-Object id) | Should -Be @('item-b', 'item-r')
+            Assert-NoLeak
+
+            # A fresh docker fake, with the repaired vault copied over the new bw fake's default items.
+            $repairedVault = $script:BwState
+            New-Fakes
+            Copy-Item -Path $repairedVault -Destination $script:BwState -Force -ErrorAction Stop
+            $up = Invoke-Stack @('up')
+            $up.ExitCode | Should -Be 0
+            Get-BwCommands | Should -Not -Contain 'create item'
+            Test-Scram (Get-State $DockerState).verifiers['foliochain_admin'] $OldPassword | Should -BeTrue
+        }
+
+        It 'stores a new random password in an item with <Case>, and up sets the role to it' -ForEach @(
+            @{ Case = 'no password'; Password = $null }
+            @{ Case = 'a password that is not printable ASCII'; Password = "fictional`npassword" }
+        ) {
+            New-Fakes -Items @((New-LoginItem $AdminItem $AdminPassword), (New-LoginItem $ReaderItem $Password -Id 'item-r'))
+            $r = Invoke-Stack @('repair')
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match "Repaired Bitwarden item '$([regex]::Escape($ReaderItem))': it had no usable password and now has a new random one"
+            @(Get-BwCommands | Where-Object { $_ -like 'edit*' -or $_ -like 'get*' }) | Should -Be @('edit item item-r', 'get item item-r')
+            @(Get-BwCommands | Where-Object { $_ -like 'create*' -or $_ -like 'delete*' }) | Should -HaveCount 0
+            Get-DockerCalls | Should -HaveCount 0
+            $items = (Get-State $BwState).items
+            $new = ($items | Where-Object { $_.name -eq $ReaderItem }).login.password
+            $new | Should -MatchExactly '^[A-Za-z0-9]{32}$'
+            ($items | Where-Object { $_.name -eq $AdminItem }).login.password | Should -Be $AdminPassword
+
+            $up = Invoke-Stack @('up')
+            $up.ExitCode | Should -Be 0
+            Test-Scram (Get-State $DockerState).verifiers['foliochain_reader'] $new | Should -BeTrue
+        }
+
+        It 'changes nothing on healthy or missing items, and a second run after a repair changes nothing' {
+            New-Fakes -Items @((New-LoginItem $AdminItem $null -Id 'item-a'))
+            $first = Invoke-Stack @('repair')
+            $first.ExitCode | Should -Be 0
+            $first.Output | Should -Match "Bitwarden item '$([regex]::Escape($ReaderItem))' does not exist; up creates it"
+            $state = Get-State $BwState; $state.calls = @()
+            $state | ConvertTo-Json -Depth 10 | Set-Content -Path $BwState -Encoding utf8NoBOM
+
+            $second = Invoke-Stack @('repair')
+            $second.ExitCode | Should -Be 0
+            $second.Output | Should -Match "Bitwarden item '$([regex]::Escape($AdminItem))' is fine; nothing to repair"
+            $second.Output | Should -Match 'Nothing to repair'
+            @(Get-BwCommands | Where-Object { $_ -like 'create*' -or $_ -like 'edit*' -or $_ -like 'delete*' }) | Should -HaveCount 0
+            Get-DockerCalls | Should -HaveCount 0
+        }
+
+        It 'changes nothing when the duplicate selection is cancelled' {
+            New-Fakes -Items @((New-LoginItem $AdminItem $AdminPassword -Id 'item-a'), (New-LoginItem $AdminItem $OldPassword -Id 'item-b'))
+            Mock Read-ItemChoice { '' }
+            $r = Invoke-Stack @('repair')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'No item was selected; nothing was changed'
+            @(Get-BwCommands | Where-Object { $_ -like 'create*' -or $_ -like 'edit*' -or $_ -like 'delete*' }) | Should -HaveCount 0
+        }
+
+        It 'stops without changes when bw sync fails' {
+            New-Fakes -Fail @('sync') -Items @((New-LoginItem $AdminItem $null))
+            $r = Invoke-Stack @('repair')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'bw failed to sync the vault; nothing was changed'
+            @(Get-BwCommands | Where-Object { $_ -like 'list*' -or $_ -like 'edit*' }) | Should -HaveCount 0
+        }
+
+        It 'keeps the chosen item when trashing a duplicate fails, and a re-run finishes the cleanup' {
+            New-Fakes -Fail @('delete item') -Items @(
+                (New-LoginItem $AdminItem $null -Id 'item-a'), (New-LoginItem $AdminItem $OldPassword -Id 'item-b'),
+                (New-LoginItem $ReaderItem $ReaderPassword))
+            Mock Read-ItemChoice { '1' }
+            $first = Invoke-Stack @('repair')
+            $first.ExitCode | Should -Be 1
+            $first.Output | Should -Match 'bw failed to move a duplicate item to the trash'
+            $kept = ((Get-State $BwState).items | Where-Object { $_.id -eq 'item-a' }).login.password
+            $kept | Should -MatchExactly '^[A-Za-z0-9]{32}$'
+
+            $state = Get-State $BwState; $state.fail = @()
+            $state | ConvertTo-Json -Depth 10 | Set-Content -Path $BwState -Encoding utf8NoBOM
+            $second = Invoke-Stack @('repair')
+            $second.ExitCode | Should -Be 0
+            $second.Output | Should -Match "Repaired Bitwarden item '$([regex]::Escape($AdminItem))': 1 duplicate item\(s\) moved"
+            ((Get-State $BwState).items | Where-Object { $_.name -eq $AdminItem }).login.password | Should -Be $kept
+        }
+
+        It 'fails when the duplicates are still there after the cleanup' {
+            New-Fakes -Items @((New-LoginItem $AdminItem $AdminPassword -Id 'item-a'), (New-LoginItem $AdminItem $OldPassword -Id 'item-b'))
+            $state = Get-State $BwState; $state.delete = 'ignored'
+            $state | ConvertTo-Json -Depth 10 | Set-Content -Path $BwState -Encoding utf8NoBOM
+            Mock Read-ItemChoice { '1' }
+            $r = Invoke-Stack @('repair')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match "still has 2 items named '$([regex]::Escape($AdminItem))' after the cleanup\. Run: pwsh task2/stack.ps1 repair"
         }
     }
 }

@@ -9,7 +9,9 @@ It searches for the given values (UTF-8 and UTF-16LE) in every place where Docke
 - the given host files and directories (for example everything a script under test may have written).
 
 A SCRAM verifier in ``pg_authid`` is allowed to persist; it never contains the password, so it is never a finding.
-The report names only where a value was found (as "value #N"), never the value itself.
+The report names only where a value was found (as "value #N"), never the value itself: every line of the report
+(findings, errors and scanned places, including file, container, image and volume names and host paths) has each
+value replaced by ``<value #N>``, and an unexpected exception is reported by its type only.
 
 Usage: ``python -m foliochain.task2.scan --project NAME [--path PATH ...] < values`` with one value per stdin line,
 so that the values never appear in a process argument. Exit code 0: nothing found; 1: a value was found;
@@ -58,8 +60,9 @@ class _Needles:
         self.overlap = max(len(pattern) for _, pattern in self.patterns) - 1
 
     def redact(self, text: str) -> str:
-        """``text`` with every value replaced by ``<value #N>`` (for file names that contain a value)."""
-        for number, value in enumerate(self.values, start=1):
+        """``text`` with every value replaced by ``<value #N>``, longest first (a value may contain another)."""
+        ordered = sorted(enumerate(self.values, start=1), key=lambda item: len(item[1]), reverse=True)
+        for number, value in ordered:
             text = text.replace(value, f"<value #{number}>")
         return text
 
@@ -116,8 +119,7 @@ class Scanner:
                         if content is not None:
                             found |= self.needles.in_stream(content.read)
                     if found:
-                        name = self.needles.redact(member.name)
-                        self.report.findings.append(f"{_describe(found)} found in {place}: {name}")
+                        self.report.findings.append(f"{_describe(found)} found in {place}: {member.name}")
         except tarfile.TarError:
             self.report.errors.append(f"{place} is not a readable tar stream")
         finally:
@@ -177,13 +179,36 @@ class Scanner:
 
         for root in host_paths:
             self._scan_host(Path(root))
-        return self.report
+        return self._redacted()
+
+    def _redacted(self) -> Report:
+        """The report with every value redacted from every line: any name or path may contain a value."""
+        redact = self.needles.redact
+        report = self.report
+        return Report(
+            [redact(x) for x in report.scanned],
+            [redact(x) for x in report.findings],
+            [redact(x) for x in report.errors],
+        )
+
+    def _host_files(self, root: Path) -> list[Path]:
+        """Every regular file under ``root``; a directory that cannot be listed is an error, not a silent gap."""
+        if root.is_file():
+            return [root]
+
+        def unreadable(error: OSError) -> None:
+            self.report.errors.append(f"host directory {error.filename} could not be listed")
+
+        files = []
+        for directory, _, names in os.walk(root, onerror=unreadable):
+            files += [path for name in names if (path := Path(directory, name)).is_file() and not path.is_symlink()]
+        return sorted(files)
 
     def _scan_host(self, root: Path) -> None:
         if not root.exists():
             self.report.errors.append(f"host path {root} does not exist")
             return
-        files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+        files = self._host_files(root)
         for path in files:
             try:
                 with path.open("rb") as handle:
@@ -193,7 +218,7 @@ class Scanner:
                 continue
             found |= self.needles.in_bytes(str(path).encode("utf-8", "surrogateescape"))
             if found:
-                self.report.findings.append(f"{_describe(found)} found in host file {self.needles.redact(str(path))}")
+                self.report.findings.append(f"{_describe(found)} found in host file {path}")
         self.report.scanned.append(f"host path {root} ({len(files)} files)")
 
 
@@ -222,7 +247,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not values:
         print(f"{parser.prog}: error: no values on stdin", file=sys.stderr)
         return 2
-    report = scan(args.project, values, args.path, os.environ.get("DOCKER", "docker"))
+    try:
+        report = scan(args.project, values, args.path, os.environ.get("DOCKER", "docker"))
+    except Exception as error:  # noqa: BLE001 - the message or traceback could quote a value or a path with one
+        print(f"ERROR: plaintext scan stopped ({type(error).__name__}); it proves nothing", file=sys.stdout)
+        return 2
     if args.verbose:
         for place in report.scanned:
             print(f"scanned: {place}")

@@ -10,8 +10,9 @@ flow itself comes with [#7](https://github.com/jspearo/foliochain/issues/7).
 - PowerShell 7 (`pwsh`), Docker Desktop (running), and the [Bitwarden CLI](https://bitwarden.com/help/cli/) (`bw`).
 - **The only manual steps:** `bw login` once, and typing the master password when `bw unlock` asks for it (the
   script runs `bw unlock` itself when the vault is locked). No environment variable and no `.env` file is needed.
+  (Only if Bitwarden ever holds two items with the same name, `repair` asks which one to keep.)
 
-## The three actions
+## The actions
 
 Run them from the repository root.
 
@@ -67,9 +68,29 @@ Reset: every container and volume of Compose project 'foliochain' is removed; th
 
 Running it again says `Nothing to reset: Compose project 'foliochain' has no container and no volume.`
 
-`stop` and `reset` never use Bitwarden. Every action checks its own result and ends with a `foliochain:` error
-message and a non-zero exit code if something is missing or fails (for example "The Docker engine is not running",
-"Bitwarden CLI is not logged in. Run bw login once", or which container is still running).
+**Repair the Bitwarden items** (only when `up` stops with `Run: pwsh task2/stack.ps1 repair`, i.e. on duplicate items,
+an item without a password, or a password with characters other than printable ASCII; needs no Docker):
+
+```powershell
+pwsh task2/stack.ps1 repair
+```
+
+With duplicates it lists them (id and last change only, never contents) and asks for the number of the one to keep.
+On success you see, for example:
+
+```text
+Repaired Bitwarden item 'foliochain/task2-postgres-admin': 1 duplicate item(s) moved to the Bitwarden trash.
+Bitwarden item 'foliochain/task2-postgres-reader' is fine; nothing to repair.
+Run pwsh task2/stack.ps1 up: it sets the database roles to the Bitwarden passwords.
+```
+
+An item without a usable password gets a new random password (read back and checked); duplicates go to the trash
+only after the kept item holds a usable password. Healthy items are never written, so running it again says
+`Nothing to repair; pwsh task2/stack.ps1 up can use the Bitwarden items as they are.`
+
+`stop` and `reset` never use Bitwarden; `repair` never uses Docker. Every action checks its own result and ends with
+a `foliochain:` error message and a non-zero exit code if something is missing or fails (for example "The Docker
+engine is not running", "Bitwarden CLI is not logged in. Run bw login once", or which container is still running).
 
 ## URLs, ports and roles
 
@@ -98,7 +119,8 @@ is only a guard: its privileges alone keep it read-only. Even after `SET default
 `up` runs `bw sync` first and decides everything from the synced vault. For each item: exactly one item → its
 password is reused (never overwritten); no item → a random 32-character password is generated, stored in a new item
 (item JSON over stdin), read back and checked before Docker is touched; anything doubtful (duplicate items, an item
-without a password, a failed lookup or sync) → the script stops and creates or replaces nothing. The Bitwarden
+without a password, a failed lookup or sync) → the script stops and creates or replaces nothing; for duplicates and
+unusable passwords it names `pwsh task2/stack.ps1 repair` (see above), never a manual vault edit. The Bitwarden
 session stays in the script's memory and reaches `bw` only through its environment.
 
 Docker keeps a container's `environment` in plaintext in its configuration (`docker inspect`), even after it stops,
@@ -123,7 +145,9 @@ users; it is reachable only through `docker exec`.
 What may persist: the Bitwarden vault items and the SCRAM verifiers in `pg_authid`. The plaintext scan
 ([`foliochain.task2.scan`](../src/foliochain/task2/scan.py)) checks that no password is anywhere else: `docker
 inspect` of every project container and image, `docker logs`, the exported container filesystems (`docker export`),
-the contents of the project volumes, and the host files a run creates. The integration test runs it after `up` and
+the contents of the project volumes, and the host files a run creates. It reports only "value #N found in ...", and
+every line it prints (including file, container and volume names, host paths and unreadable-file errors) has each
+value replaced by `<value #N>`; a directory it cannot list is an error. The integration test runs it after `up` and
 after `stop`. **Every later consumer (LangFlow's database connection in #7) must keep this scan passing:** extend
 the scan to what it adds and deliver the read-only password without `environment`, `env_file` or build args.
 

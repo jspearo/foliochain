@@ -149,3 +149,96 @@ def test_cli_reads_values_from_stdin(docker, monkeypatch, capsys):
     assert "FOUND: value #1 found in docker logs" in out and SECRET not in out
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     assert plaintext_scan.main(["--project", "fc-test"]) == 2
+
+
+def assert_redacted(report, out=""):
+    """No value in any report line or printed output, and every mention is the placeholder."""
+    text = repr(report) + out
+    assert SECRET not in text and OTHER not in text, text
+    return text
+
+
+def test_a_secret_bearing_scan_root_is_redacted_everywhere(docker, monkeypatch, capsys, tmp_path):
+    path, _ = docker
+    root = tmp_path / f"home-{SECRET}"
+    root.mkdir()
+    (root / "out.txt").write_text("no secret")
+    monkeypatch.setenv("DOCKER", path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{SECRET}\n"))
+    assert plaintext_scan.main(["--project", "fc-test", "--path", str(root), "--verbose"]) == 1
+    out = capsys.readouterr().out
+    assert "scanned: host path" in out and "home-<value #1>" in out
+    assert_redacted(None, out)
+    missing = run(path, host_paths=[tmp_path / f"gone-{SECRET}"])
+    assert "gone-<value #1> does not exist" in assert_redacted(missing)
+
+
+def test_an_unreadable_host_file_is_an_error_without_the_value(docker, monkeypatch, tmp_path):
+    path, _ = docker
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / f"{SECRET}.txt").write_text("x")
+    real_open = Path.open
+
+    def failing_open(self, *args, **kwargs):
+        if SECRET in self.name:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", failing_open)
+    report = run(path, host_paths=[host])
+    assert not report.ok
+    assert any("<value #1>.txt could not be read" in line for line in report.errors), report.errors
+    assert_redacted(report)
+
+
+def test_an_unlistable_host_directory_is_an_error_without_the_value(docker, monkeypatch, tmp_path):
+    path, _ = docker
+    host = tmp_path / "host"
+    (host / f"dir-{SECRET}").mkdir(parents=True)
+    real_walk = plaintext_scan.os.walk
+
+    def walk(top, onerror=None, **kwargs):
+        for directory, dirs, names in real_walk(top, onerror=onerror, **kwargs):
+            if SECRET in directory:
+                onerror(PermissionError(13, "Permission denied", directory))
+                continue
+            yield directory, dirs, names
+
+    monkeypatch.setattr(plaintext_scan.os, "walk", walk)
+    report = run(path, host_paths=[host])
+    assert not report.ok
+    assert any("dir-<value #1> could not be listed" in line for line in report.errors), report.errors
+    assert_redacted(report)
+
+
+def test_secret_bearing_container_image_and_volume_names_are_redacted(docker):
+    path, write = docker
+    write(
+        containers__c1__name=f"fc-{SECRET}-1",
+        containers__c1__image=f"sha256:{SECRET}",
+        images={f"sha256:{SECRET}": {"inspect": "[{}]", "history": "CMD postgres"}},
+        volumes={f"fc-test_{OTHER}": {"global/1260": "SCRAM-SHA-256$4096:salt$stored:server"}},
+    )
+    report = run(path, values=(OTHER, SECRET))
+    text = assert_redacted(report)
+    assert "container fc-<value #2>-1" in text and "volume fc-test_<value #1>" in text
+
+
+def test_a_value_inside_another_value_does_not_leak_the_rest():
+    assert _Needles(["abc", "xxabcyy"]).redact("-xxabcyy-abc-") == "-<value #2>-<value #1>-"
+
+
+def test_cli_reports_an_unexpected_exception_by_type_only(docker, monkeypatch, capsys):
+    path, _ = docker
+    monkeypatch.setenv("DOCKER", path)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError(f"broken near {SECRET}")
+
+    monkeypatch.setattr(plaintext_scan, "scan", boom)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{SECRET}\n"))
+    assert plaintext_scan.main(["--project", "fc-test"]) == 2
+    out = capsys.readouterr().out
+    assert "plaintext scan stopped (RuntimeError)" in out
+    assert_redacted(None, out)

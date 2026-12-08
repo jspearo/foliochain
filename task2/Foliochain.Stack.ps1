@@ -18,6 +18,7 @@ $script:StackItems = [ordered]@{
 $script:StackVolumeNames = @('postgres-data', 'langflow-data')
 $script:StackProjectLabel = 'com.docker.compose.project'
 $script:StackPasswordLength = 32
+$script:StackRepairHint = 'Run: pwsh task2/stack.ps1 repair'
 
 # The password arrives on stdin and lives only in the memory of this one process inside the container.
 $script:StackLoginScript = 'IFS= read -r PGPASSWORD && export PGPASSWORD && exec psql -X -w -q -t -A -h 127.0.0.1 ' +
@@ -147,13 +148,10 @@ function New-StackPassword {
         })
 }
 
-function Assert-StackPassword {
+function Test-StackPassword {
     # SCRAM needs the SASLprep form of a password; for printable ASCII that is the password itself.
-    param([Parameter(Mandatory)][string]$Password, [Parameter(Mandatory)][string]$ItemName)
-    if ($Password -cnotmatch '^[\x20-\x7E]+$') {
-        throw (New-FoliochainError ("The password in Bitwarden item '$ItemName' has characters other than printable ASCII. " +
-                'Replace it with letters and digits (or delete the item so that up creates a new one); nothing was changed.'))
-    }
+    param([AllowNull()][AllowEmptyString()][string]$Password)
+    [bool]$Password -and $Password -cmatch '^[\x20-\x7E]+$'
 }
 
 function ConvertTo-ScramVerifier {
@@ -187,16 +185,18 @@ function Get-StackPasswords {
         $items = Find-KeyItems -Bw $Bw -ItemName $name
         if ($items.Count -gt 1) {
             throw (New-FoliochainError ("Bitwarden has $($items.Count) items named '$name'; nothing was changed. " +
-                    'Keep the one in use and move the others to the Bitwarden trash, then run this again.'))
+                    $script:StackRepairHint))
         }
         if ($items.Count -eq 0) { $passwords[$role] = $null; continue }
         Assert-LoginItem -Item $items[0] -ItemName $name
         $password = Get-ItemPassword -Item $items[0] -What 'bw list items'
         if (-not $password) {
-            throw (New-FoliochainError ("Bitwarden item '$name' has no password; nothing was changed. Put the " +
-                    'password back, or delete the item so that up creates a new one (and run reset if the database is new to you).'))
+            throw (New-FoliochainError "Bitwarden item '$name' has no password; nothing was changed. $($script:StackRepairHint)")
         }
-        Assert-StackPassword -Password $password -ItemName $name
+        if (-not (Test-StackPassword $password)) {
+            throw (New-FoliochainError ("The password in Bitwarden item '$name' has characters other than printable ASCII; " +
+                    "nothing was changed. $($script:StackRepairHint)"))
+        }
         $passwords[$role] = $password
     }
 
@@ -345,4 +345,48 @@ function Invoke-StackReset {
     }
     Write-Host ("Reset: every container and volume of Compose project '$($Stack.Project)' is removed; the Bitwarden items are kept. " +
         'The next pwsh task2/stack.ps1 up loads the demo month again.')
+}
+
+function Invoke-StackRepair {
+    # Brings every item into a state that up accepts, without any manual vault edit and without Docker. Duplicates:
+    # Jano picks the item to keep (the only decision left to a person); the others go to the Bitwarden trash, and only
+    # after the kept item holds a usable password. An item without a usable password gets a new random one, which the
+    # next up sets on the role. A healthy item is never written, so a second run changes nothing.
+    $bw = Initialize-Bitwarden
+    $null = Invoke-BwChecked -Bw $bw -Arguments @('sync') -What 'sync the vault; nothing was changed'
+    $changed = $false
+    foreach ($name in $script:StackItems.Values) {
+        Assert-FoliochainItemName $name
+        $items = Find-KeyItems -Bw $bw -ItemName $name
+        if ($items.Count -eq 0) {
+            Write-Host "Bitwarden item '$name' does not exist; up creates it."
+            continue
+        }
+        $keep = if ($items.Count -gt 1) { Select-ItemToKeep -Items $items -ItemName $name } else { $items[0] }
+        Assert-LoginItem -Item $keep -ItemName $name
+        $fixed = @()
+        if (-not (Test-StackPassword (Get-ItemPassword -Item $keep -What 'bw list items'))) {
+            $null = Save-KeyItem -Bw $bw -ItemName $name -Key (New-StackPassword) -Existing $keep
+            $fixed += 'it had no usable password and now has a new random one (read back and matches)'
+        }
+        $duplicates = @($items | Where-Object { $_['id'] -cne $keep['id'] })
+        foreach ($duplicate in $duplicates) {
+            $null = Invoke-BwChecked -Bw $bw -Arguments @('delete', 'item', $duplicate['id']) -What 'move a duplicate item to the trash'
+        }
+        if ($duplicates.Count -gt 0) {
+            $left = Find-KeyItems -Bw $bw -ItemName $name
+            if ($left.Count -ne 1 -or $left[0]['id'] -cne $keep['id']) {
+                throw (New-FoliochainError "Bitwarden still has $($left.Count) items named '$name' after the cleanup. $($script:StackRepairHint)")
+            }
+            $fixed += "$($duplicates.Count) duplicate item(s) moved to the Bitwarden trash"
+        }
+        if ($fixed.Count -eq 0) {
+            Write-Host "Bitwarden item '$name' is fine; nothing to repair."
+            continue
+        }
+        Write-Host "Repaired Bitwarden item '$name': $($fixed -join '; ')."
+        $changed = $true
+    }
+    if ($changed) { Write-Host 'Run pwsh task2/stack.ps1 up: it sets the database roles to the Bitwarden passwords.' }
+    else { Write-Host 'Nothing to repair; pwsh task2/stack.ps1 up can use the Bitwarden items as they are.' }
 }

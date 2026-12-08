@@ -22,7 +22,6 @@ BeforeAll {
     # the same file, and Pester's mock takes precedence over their copy.
     . (Join-Path $Root 'scripts/Foliochain.Bitwarden.ps1')
     function Read-HiddenKey { }
-    function Read-ItemChoice { param([int]$Count) }
 
     function Get-EnvSnapshot {
         $variables = [System.Environment]::GetEnvironmentVariables()

@@ -8,12 +8,14 @@ up (the default) takes the database passwords from Bitwarden (creating the items
 run), starts the stack with docker compose, sets the role passwords and waits until Postgres accepts the read-only
 login and LangFlow answers, then prints the URLs. stop stops the containers and keeps the data; reset removes the
 containers and volumes so that the next up loads the demo month again. stop and reset need no Bitwarden.
+repair fixes the Bitwarden items that make up stop (duplicates, an item without a usable password) and needs no
+Docker; it asks only which duplicate to keep, and changes nothing when the items are fine.
 
-Needs PowerShell 7 and Docker Desktop; up also needs the Bitwarden CLI (bw), logged in once with bw login.
+Needs PowerShell 7 and Docker Desktop (not for repair); up and repair also need the Bitwarden CLI (bw), logged in once with bw login.
 Passwords never appear in a process argument, the output or a file. See task2/README.md.
 
 .PARAMETER Action
-up, stop or reset. Default: up.
+up, stop, reset or repair. Default: up.
 
 .PARAMETER ReadyTimeoutSeconds
 How long up waits for Postgres and LangFlow to become ready. Default: 300.
@@ -26,7 +28,7 @@ pwsh task2/stack.ps1 stop
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('up', 'stop', 'reset')]
+    [ValidateSet('up', 'stop', 'reset', 'repair')]
     [string]$Action = 'up',
     [ValidateRange(1, 3600)]
     [int]$ReadyTimeoutSeconds = 300
@@ -40,6 +42,11 @@ Set-StrictMode -Version 3.0
 $finished = $false
 try {
     Assert-Pwsh7
+    if ($Action -eq 'repair') {
+        Invoke-StackRepair
+        $finished = $true
+        exit 0
+    }
     $stack = @{
         Project = Get-StackProject
         ComposeFile = Join-Path $PSScriptRoot 'docker-compose.yml'
