@@ -26,7 +26,7 @@ a failure when `CI=true`); run it alone with `pwsh -NoProfile -Command "Invoke-P
 
 Task 2 (LangFlow) adds a flow load check; the issue that introduces it adds the command here and to CI.
 
-CI (`.github/workflows/ci.yml`) runs the same; keep it green. Who merges is in "Branches and PRs".
+CI (`.github/workflows/ci.yml`) runs the same; a PR without green CI is not merged.
 
 ## Project language
 
@@ -47,11 +47,11 @@ CI (`.github/workflows/ci.yml`) runs the same; keep it green. Who merges is in "
 - You cannot push `.github/workflows/` (loop PAT); make the change, verify it and say in the PR body that it
   waits for Jano.
 - Merge (Jano's decision 08.12.2026, [jopec-ops#200](https://github.com/jspearo/jopec-ops/pull/200)): the
-  `claude-agent` merge role merges every PR here after review OK on the current commit and finished CI, also
-  PRs without `agent:loop` or from branches outside `claude/*` (e.g. Jano's own Claude Code sessions). Red CI:
-  the loop first runs a CI fix round (loop PRs only); if CI is still red, the merge role decides and may merge
-  when the failure is unrelated to the PR. Its HOLD does not stop the merge; the reason goes to the PR and to
-  Jano. Still Jano's: `merge:jd`, `needs:jd`, a conflict with `main`, a `.github/workflows/` change.
+  `claude-agent` merge role merges every PR here after review OK on the current commit and green CI, also PRs
+  without `agent:loop` or from branches outside `claude/*` (e.g. Jano's own Claude Code sessions). Its HOLD does
+  not stop the merge; the reason goes to the PR and to Jano. Red CI is fixed, never merged: on loop PRs the loop
+  runs CI fix rounds; on other PRs the author of the branch fixes it. Still Jano's: `merge:jd`, `needs:jd`, a
+  conflict with `main`, a `.github/workflows/` change.
 
 ## Security and privacy (does not change without a `decision` issue)
 
