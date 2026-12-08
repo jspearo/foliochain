@@ -63,7 +63,7 @@ already classified document to the model again and never repeats a finished move
 |---|---|---|
 | Inputs | `<workdir>/<YYYY-MM>/` | the month's published inputs: `.eml` e-mails (anywhere below, `emails/` in the demo) and `expected-monthly.yaml`. Graph execution never modifies, moves or deletes anything here; `folio-tools` refuses every write into a top-level `YYYY-MM/` folder. |
 | Month output | `<workdir>/output/<YYYY-MM>/` | `attachments/<doc id>/<attachment name>` (extracted, one folder per document id), `filed/` (filed documents under their new names), `_todecide/`, `_excluded/`, `_duplicates/`, `package/` (and `package.partial/` while it is built), `reports/` |
-| State | `<workdir>/.foliochain/` | `checkpoints.sqlite` (LangGraph checkpointer), `index.sqlite3` (the `folio-tools` document index), `staging/<YYYY-MM>/` (demo preparation) |
+| State | `<workdir>/.foliochain/` | `checkpoints.sqlite` (LangGraph checkpointer), `index.sqlite3` (the `folio-tools` document index), `staging/<YYYY-MM>/` (demo preparation), `tmp/` (temporary files of `write_new_file`; one left by a killed process is never read) |
 
 Because inputs and outputs are separate, checkpoints and file moves can never invalidate a prepared month on resume.
 
@@ -163,8 +163,11 @@ step was started and not finished (a resume finishes it).
 `output/<YYYY-MM>/package/` holds every filed, counted document under its new name and `index.csv` with the columns
 `new_name, original_attachment, source_eml, type, supplier, date, number, total, currency, exceptions, sha256`. It
 is built in `package.partial/`, checked file by file against the SHA-256 in the state and only then renamed to
-`package/`. On a retry an existing file is accepted only with identical content, and an existing `package/` only if
-it matches exactly; otherwise the run fails and nothing is overwritten.
+`package/`. On a retry an existing file is accepted only with identical content. A `package.partial/` that holds
+anything else (a file with other content or a name the package does not have, for example from an interrupted
+earlier build) is renamed to `package.partial.set-aside-NNN/` and the package is built afresh; nothing is deleted.
+An existing `package/` is accepted only if it matches exactly; otherwise the run fails, nothing is overwritten and
+the error names the `set-aside` command (see [Recovery](#recovery)).
 
 ## Answering the gates
 

@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import time
+import uuid
 from collections import defaultdict
 from datetime import date
 from decimal import MAX_EMAX, MIN_EMIN, Decimal, localcontext
@@ -32,7 +33,7 @@ from foliochain.task1.tools import NET_TO_GROSS, VAT_RATES, calculate_vat
 from foliochain.task1.tools import ToolInputError as VatInputError
 from foliochain.task3 import index as idx
 from foliochain.task3.messages import EmlFolderSource, MessageSource, parse_message, safe_filename
-from foliochain.task3.workspace import Skipped, ToolInputError, Workspace, sha256_file
+from foliochain.task3.workspace import INDEX_DIR, Skipped, ToolInputError, Workspace, sha256_file
 
 # Names of the tools, defined once; the loader's read-only set is READ_ONLY_TOOLS.
 LIST = "list_month_documents"
@@ -83,6 +84,8 @@ CLASSIFICATION_FIELDS = (
     "currency",
 )
 CURRENT_DOCUMENTS = "current_documents"
+# Temporary files of write_new_file, inside the index folder.
+TEMPORARY_DIR = "tmp"
 _INPUT_FOLDER_RE = re.compile(r"[0-9]{4}-[0-9]{2}")
 _RATE_RE = re.compile(r"[0-9]+(\.[0-9]{1,4})?")
 _DOC_ID_RE = re.compile(r"[0-9a-f]{16}")
@@ -864,16 +867,30 @@ class FolioTools:
                 raise ToolInputError(f"{target} already exists with other content; nothing was changed")
             return "exists"
         self._make_target_parents(target)
-        temporary = target_path.with_name(f".{target_path.name}.{os.getpid()}.partial")
-        with temporary.open("xb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
+        temporary = self._temporary_file()
         try:
+            with temporary.open("xb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
             _link_or_copy_new(temporary, target_path)
         finally:
             _discard(temporary)
         return "written"
+
+    def _temporary_file(self) -> Path:
+        """A new name in the tool-owned ``.foliochain/tmp/`` (same filesystem as the workdir, so a hard link works).
+
+        Temporaries never sit next to their target: one left by a killed process stays in ``tmp/``, which no tool
+        lists or reads, so it can never block a later call (for example the exact-content check of a package).
+        """
+        ws = self.workspace
+        ws.check_index_paths()
+        folder = ws.index_dir / TEMPORARY_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.is_symlink() or folder.resolve() != ws.root / INDEX_DIR / TEMPORARY_DIR:
+            raise ToolInputError(f"{INDEX_DIR}/{TEMPORARY_DIR}/ must be a folder inside the index folder, not a link")
+        return folder / f"{os.getpid()}-{uuid.uuid4().hex}.partial"
 
 
 _ALLOWED_ACTIONS = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION})

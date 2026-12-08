@@ -280,6 +280,41 @@ def test_write_new_file_rename_folder_and_list_folder(root):
     assert (root / f"output/{MONTH}/c/x.txt").read_text() == "x" and (root / f"output/{MONTH}/b/y.txt").exists()
 
 
+def test_an_interrupted_write_leaves_nothing_next_to_its_target_and_a_retry_succeeds(root, monkeypatch):
+    folio = FolioTools(root)
+    target = f"output/{MONTH}/package.partial/index.csv"
+
+    def crash(fd):
+        raise OSError("injected failure inside the write")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", crash)
+        with pytest.raises(OSError, match="inside the write"):
+            folio.write_new_file(target, "a,b\n")
+    assert list((root / target).parent.iterdir()) == []
+    assert list((root / ".foliochain" / "tmp").iterdir()) == []
+
+    # A killed process runs no cleanup: its temporary stays in .foliochain/tmp/, never next to the target.
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", crash)
+        m.setattr("foliochain.task3.tools._discard", lambda path: None)
+        with pytest.raises(OSError):
+            folio.write_new_file(target, "a,b\n")
+    assert len(list((root / ".foliochain" / "tmp").iterdir())) == 1
+    assert folio.write_new_file(target, "a,b\n")["status"] == "written"
+    assert [p.name for p in (root / target).parent.iterdir()] == ["index.csv"]
+
+
+def test_temporary_files_refuse_a_linked_tmp_folder(root, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / ".foliochain").mkdir()
+    (root / ".foliochain" / "tmp").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ToolInputError, match="not a link"):
+        FolioTools(root).write_new_file(f"output/{MONTH}/note.txt", "x")
+    assert list(outside.iterdir()) == [] and not (root / f"output/{MONTH}/note.txt").exists()
+
+
 def test_expected_suppliers_lists_ids_and_names(root):
     suppliers = FolioTools(root).expected_suppliers(MONTH)["suppliers"]
     assert suppliers == [

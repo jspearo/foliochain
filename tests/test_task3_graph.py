@@ -675,6 +675,47 @@ def test_an_existing_package_that_does_not_match_fails_and_is_not_overwritten(tm
     assert latest_json(tmp_path)["package"]["status"] == "failed"
 
 
+def test_a_crash_inside_a_package_write_resumes_without_manual_cleanup(tmp_path, monkeypatch):
+    good = pdf("good")
+    fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
+    model = FakeVisionModel(answers={sha(good): fields()})
+
+    def crash(fd):
+        raise OSError("injected crash inside the write")
+
+    class CrashInsideIndexWrite(LocalToolBox):
+        async def call(self, name, **args):
+            if name == t.WRITE_FILE and args["path"].endswith("package.partial/index.csv"):
+                with monkeypatch.context() as m:  # as if the process died mid-write: no cleanup runs
+                    m.setattr(t.os, "fsync", crash)
+                    m.setattr(t, "_discard", lambda path: None)
+                    return await super().call(name, **args)
+            return await super().call(name, **args)
+
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=False, tools=toolbox_factory(CrashInsideIndexWrite))
+    assert code == 4 and "step package failed" in err
+    assert len(list((tmp_path / INDEX_DIR / t.TEMPORARY_DIR).iterdir())) == 1
+    code, _, err = run_cli(tmp_path, model, "", demo=False)
+    assert code == 0, err
+    report = latest_json(tmp_path)
+    assert report["package"]["status"] == "completed"
+    new_name = report["documents"][0]["new_name"]
+    assert sorted(p.name for p in (tmp_path / OUT / "package").iterdir()) == sorted([new_name, "index.csv"])
+
+
+def test_a_stale_package_partial_is_set_aside_and_rebuilt(tmp_path):
+    good = pdf("good")
+    fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
+    write(tmp_path / OUT / "package.partial" / ".index.csv.4242.partial", b"left by a killed process")
+    code, _, err = run_cli(tmp_path, FakeVisionModel(answers={sha(good): fields()}), "approve\n", demo=False)
+    assert code == 0, err
+    new_name = latest_json(tmp_path)["documents"][0]["new_name"]
+    assert sorted(p.name for p in (tmp_path / OUT / "package").iterdir()) == sorted([new_name, "index.csv"])
+    kept = tmp_path / OUT / "package.partial.set-aside-001" / ".index.csv.4242.partial"
+    assert kept.read_bytes() == b"left by a killed process"
+    assert not (tmp_path / OUT / "package.partial").exists()
+
+
 def test_a_failed_report_write_exits_4_and_a_rerun_writes_a_newer_revision(tmp_path):
     good = pdf("good")
     fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})

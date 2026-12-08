@@ -58,6 +58,8 @@ NODES = (
 
 OUTPUT_ROOT = "output"
 INDEX_CSV = "index.csv"
+# Suffix of a folder that was renamed aside instead of being deleted or overwritten (``package.set-aside-001``).
+SET_ASIDE = "set-aside"
 INDEX_CSV_COLUMNS = (
     "new_name",
     "original_attachment",
@@ -467,6 +469,9 @@ def build_graph(deps: GraphDeps) -> StateGraph:
                     "nothing was overwritten. Move it aside and run again."
                 )
         else:
+            partial = await tools.call(t.LIST_FOLDER, path=paths["package_partial"])
+            if any(expected.get(name) != digest for name, digest in _contents(partial).items()):
+                await set_aside(tools, paths["package_partial"])  # a stale build, kept; this one starts afresh
             for doc in documents:
                 await tools.call(t.COPY_BY_ID, doc_id=doc["id"], target=f"{paths['package_partial']}/{doc['new_name']}")
             await tools.call(t.WRITE_FILE, path=f"{paths['package_partial']}/{INDEX_CSV}", content=index)
@@ -543,6 +548,23 @@ def _same_document(earlier: dict[str, Any], doc: dict[str, Any]) -> bool:
     return bool(_key(a["supplier"]) and _key(a["document_number"])) and (
         (_key(a["supplier"]), _key(a["document_number"])) == (_key(b["supplier"]), _key(b["document_number"]))
     )
+
+
+async def set_aside(tools: ToolBox, folder: str) -> str | None:
+    """Rename ``folder`` to the next free ``<folder>.set-aside-NNN`` next to it; ``None`` when it does not exist.
+
+    Nothing is deleted or overwritten: the folder and its files stay as they are under the new name.
+    """
+    parent, _, name = folder.rpartition("/")
+    listing = await tools.call(t.LIST_FOLDER, path=parent or ".")
+    names = {entry["name"] for entry in listing["entries"]}
+    if name not in names:
+        return None
+    prefix = f"{name}.{SET_ASIDE}-"
+    taken = [int(n[len(prefix) :]) for n in names if n.startswith(prefix) and n[len(prefix) :].isdigit()]
+    target = f"{folder}.{SET_ASIDE}-{max(taken, default=0) + 1:03d}"
+    await tools.call(t.RENAME_FOLDER, source=folder, target=target)
+    return target
 
 
 def _contents(listing: dict[str, Any]) -> dict[str, str | None]:
