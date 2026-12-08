@@ -134,6 +134,14 @@ DESCRIPTIONS = {
     t.SUPPLIERS: (
         f"The expected suppliers of a month (id and name) from <YYYY-MM>/{t.EXPECTED_SUPPLIERS_FILE}. {_READ_ONLY}"
     ),
+    t.INDEX_ACCOUNTING: (
+        "Finish the index of one month (YYYY-MM) for the Q&A agent: for every documents row of the month compute "
+        "the supplier's category (from the expected-suppliers config), the corrected net, VAT and gross (Slovak VAT, "
+        "net x rate half-up, by code) or the reason they are unavailable, and the discrepancy flag, then write the "
+        "month's readiness record (month, number of indexed documents, index schema version), all in one commit. "
+        "Repeating it replaces the month's accounting rows; documents rows are never changed. Mutating. Writes: "
+        f"updates the index only, no other file. {_NEEDS_INDEX}"
+    ),
     t.QUERY: (
         "Run exactly one SQL SELECT statement (SQLite) on the document index and return at most "
         f"{t.QUERY_ROW_LIMIT} rows as objects; 'truncated' says whether more rows existed. Tables: "
@@ -289,6 +297,10 @@ def build_server(root: str | Path) -> FastMCP:
     @mcp.tool(name=t.SUPPLIERS, description=DESCRIPTIONS[t.SUPPLIERS], annotations=read_only)
     def expected_suppliers(month: Month) -> dict[str, Any]:
         return _call(t.SUPPLIERS, folio.expected_suppliers, month)
+
+    @mcp.tool(name=t.INDEX_ACCOUNTING, description=DESCRIPTIONS[t.INDEX_ACCOUNTING], annotations=mutating)
+    def index_month_accounting(month: Month) -> dict[str, Any]:
+        return _call(t.INDEX_ACCOUNTING, folio.index_month_accounting, month)
 
     @mcp.tool(name=t.QUERY, description=DESCRIPTIONS[t.QUERY], annotations=read_only)
     def query_index(sql: Annotated[str, Field(description="One SQLite SELECT statement.")]) -> dict[str, Any]:

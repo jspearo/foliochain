@@ -239,6 +239,7 @@ def test_allowlists():
         "record_document_entry",
         "write_new_file",
         "rename_folder",
+        "index_month_accounting",
     }
 
 

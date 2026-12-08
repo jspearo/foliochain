@@ -21,7 +21,7 @@ import sqlite3
 import time
 import uuid
 from collections import defaultdict
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import MAX_EMAX, MIN_EMIN, Decimal, localcontext
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,7 @@ from foliochain.demo import InvalidMonthError, parse_month
 from foliochain.task1.tools import NET_TO_GROSS, VAT_RATES, calculate_vat
 from foliochain.task1.tools import ToolInputError as VatInputError
 from foliochain.task3 import index as idx
+from foliochain.task3.accounting import correct
 from foliochain.task3.messages import EmlFolderSource, MessageSource, parse_message, safe_filename
 from foliochain.task3.workspace import INDEX_DIR, Skipped, ToolInputError, Workspace, sha256_file
 
@@ -52,7 +53,20 @@ RENAME_FOLDER = "rename_folder"
 READ_DOCUMENT = "read_document"
 LIST_FOLDER = "list_folder"
 SUPPLIERS = "expected_suppliers"
-MUTATING_TOOLS = (LIST, EXTRACT, MOVE, RECORD, COLLECT, MOVE_BY_ID, COPY_BY_ID, RECORD_ENTRY, WRITE_FILE, RENAME_FOLDER)
+INDEX_ACCOUNTING = "index_month_accounting"
+MUTATING_TOOLS = (
+    LIST,
+    EXTRACT,
+    MOVE,
+    RECORD,
+    COLLECT,
+    MOVE_BY_ID,
+    COPY_BY_ID,
+    RECORD_ENTRY,
+    WRITE_FILE,
+    RENAME_FOLDER,
+    INDEX_ACCOUNTING,
+)
 READ_ONLY_TOOLS = (QUERY, COMPLETENESS, VAT, READ_DOCUMENT, LIST_FOLDER, SUPPLIERS)
 
 # Statuses a document row can be recorded with (the graph's statuses, see the task3 README).
@@ -510,6 +524,10 @@ class FolioTools:
 
     def _expected_supplier_entries(self, month: str) -> list[dict[str, str | None]]:
         """``{id, name}`` of every supplier in the expected-suppliers config, in config order."""
+        return [{"id": entry["id"], "name": entry["name"]} for entry in self._supplier_config(month)]
+
+    def _supplier_config(self, month: str) -> list[dict[str, str | None]]:
+        """``{id, name, category}`` of every supplier in the expected-suppliers config, in config order."""
         ws = self.workspace
         relative = self._config_relative(month)
         path = ws.internal_path(ws.root / relative, "expected-suppliers config")
@@ -533,8 +551,14 @@ class FolioTools:
             if supplier_id in ids:
                 raise ToolInputError(malformed + f"supplier id {supplier_id!r} appears twice")
             ids.append(supplier_id)
-            name = entry.get("name")
-            entries.append({"id": supplier_id, "name": name[:_MAX_TEXT] if isinstance(name, str) else None})
+            name, category = entry.get("name"), entry.get("category")
+            entries.append(
+                {
+                    "id": supplier_id,
+                    "name": name[:_MAX_TEXT] if isinstance(name, str) else None,
+                    "category": category[:_MAX_TEXT] if isinstance(category, str) and category.strip() else None,
+                }
+            )
         return entries
 
     # calculate_vat_totals (read-only, no files)
@@ -792,6 +816,48 @@ class FolioTools:
                 )
             row = self._row(conn, doc_id)
         return _document_json(row)
+
+    def index_month_accounting(self, month: str) -> dict[str, Any]:
+        """Compute the accounting rows of a month's documents and write its readiness record (#10), in one commit.
+
+        Category comes from the expected-suppliers config (none for a supplier not in it); corrected amounts,
+        the discrepancy flag and the unavailable reason come from :func:`foliochain.task3.accounting.correct`.
+        Repeating it replaces the month's accounting rows; documents rows are never changed.
+        """
+        month = check_month(month)
+        categories = {entry["id"]: entry["category"] for entry in self._supplier_config(month)}
+        indexed_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+        with idx.open_writable(self.workspace, create=False) as conn:
+            rows = []
+            for doc in idx.month_documents(conn, month):
+                correction = correct(
+                    classified=bool(doc["classified"]),
+                    net=doc["net"],  # type: ignore[arg-type]
+                    vat_rate=doc["vat_rate"],  # type: ignore[arg-type]
+                    vat=doc["vat"],  # type: ignore[arg-type]
+                    total=doc["total"],  # type: ignore[arg-type]
+                )
+                rows.append(
+                    {
+                        "doc_id": doc["doc_id"],
+                        "month": month,
+                        "category": categories.get(str(doc["supplier"])) if doc["supplier"] else None,
+                        "corrected_net": correction.net,
+                        "corrected_vat": correction.vat,
+                        "corrected_gross": correction.gross,
+                        "correction_unavailable_reason": correction.reason,
+                        "discrepancy": int(correction.discrepancy),
+                    }
+                )
+            idx.replace_month_accounting(conn, month, rows, indexed_at)
+        return {
+            "month": month,
+            "documents": len(rows),
+            "index_schema_version": idx.SCHEMA_VERSION,
+            "indexed_at": indexed_at,
+            "discrepancies": sum(row["discrepancy"] for row in rows),
+            "corrections_unavailable": sum(row["correction_unavailable_reason"] is not None for row in rows),
+        }
 
     def write_new_file(self, path: str, content: str) -> dict[str, Any]:
         """Write a new UTF-8 text file; an existing file is accepted only when its content is identical."""
