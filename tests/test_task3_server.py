@@ -200,7 +200,15 @@ def test_allowlists():
 
     read_only = [tool.name for tool in select_tools(folio, filesystem, read_only=True)]
     assert sorted(read_only) == sorted(
-        ("query_index", "check_completeness", "calculate_vat_totals", *FS_READ_ONLY_TOOLS)
+        (
+            "query_index",
+            "check_completeness",
+            "calculate_vat_totals",
+            "read_document",
+            "list_folder",
+            "expected_suppliers",
+            *FS_READ_ONLY_TOOLS,
+        )
     )
     for name in (*MUTATING_TOOLS, *FS_WRITE_TOOLS):
         assert name not in read_only
@@ -211,6 +219,12 @@ def test_allowlists():
         "extract_email_attachments",
         "move_document",
         "record_document",
+        "collect_email_documents",
+        "move_document_by_id",
+        "copy_document_by_id",
+        "record_document_entry",
+        "write_new_file",
+        "rename_folder",
     }
 
 

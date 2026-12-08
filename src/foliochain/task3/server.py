@@ -84,6 +84,54 @@ DESCRIPTIONS = {
         "per rate and the overall total, each the sum of the rounded line values. Any invalid line is an error "
         f"and no partial result is returned. {_READ_ONLY} Touches no file."
     ),
+    t.COLLECT: (
+        "Collect the attachments of every .eml e-mail under source_folder (a month's input folder, YYYY-MM) for the "
+        "monthly graph. Source order: .eml files sorted by file name, then attachments by position in the message. "
+        "Each attachment gets a stable doc_id (from its SHA-256, its .eml path and its position), is saved once at "
+        "target_folder/<doc_id>/<sanitised attachment name> and gets one row in the documents table. Returns the "
+        "rows (doc_id, sha256, source_eml, attachment_position, attachment_name, media_type, path, status, counted, "
+        "classification) in source order; collecting again changes nothing ('already_collected'). Mutating. Writes: "
+        f"new attachment files (never onto other content, never into an input folder). {_INDEX_WRITES}" + _UNTRUSTED
+    ),
+    t.READ_DOCUMENT: (
+        "Read one collected document by doc_id: its row plus data_base64 (the file content) after checking its "
+        f"SHA-256. {_READ_ONLY} {_NEEDS_INDEX}" + _UNTRUSTED
+    ),
+    t.MOVE_BY_ID: (
+        "Move the document doc_id to target (relative path, not inside an input folder) and update its indexed "
+        "path. Never overwrites: a target with other content is an error. A repeated call finishes a partial move: "
+        "if the target already holds the same content, only the index is updated. Mutating. Writes: moves that one "
+        f"file, creates missing target folders and updates its row. {_NEEDS_INDEX}"
+    ),
+    t.COPY_BY_ID: (
+        "Copy the document doc_id to target (a new file, not inside an input folder). A target that already holds "
+        "the same content counts as done; other content is an error and nothing is overwritten. Mutating. Writes: "
+        f"one new file and missing folders; the index is not changed. {_NEEDS_INDEX}"
+    ),
+    t.RECORD_ENTRY: (
+        "Record the document doc_id in the index: path (must be its current indexed path with unchanged content), "
+        "status, counted (false for excluded and duplicate documents, which completeness and queries ignore), "
+        "optional classification {document_type, supplier, document_number, issue_date, net, vat_rate, vat, total, "
+        "currency} (vat_rate as a fraction such as '0.23'; net, vat_rate and vat may be null), decision_source "
+        "('model' or 'human') and duplicate_of. Recording again updates the same row; it never adds one. Mutating. "
+        f"Writes: updates the index only, no other file. {_NEEDS_INDEX}"
+    ),
+    t.WRITE_FILE: (
+        "Write a new UTF-8 text file at path (not inside an input folder). The file appears complete or not at all; "
+        "an existing file is accepted only if its content is identical, otherwise it is an error and nothing is "
+        "overwritten. Mutating. Writes: one new file and missing folders."
+    ),
+    t.RENAME_FOLDER: (
+        "Rename the folder source to target in one step (both outside the input folders); the target must not "
+        "exist. Mutating. Writes: renames one folder."
+    ),
+    t.LIST_FOLDER: (
+        "List the files (name, size, sha256) and folders directly in path; a missing folder returns exists false. "
+        f"{_READ_ONLY}"
+    ),
+    t.SUPPLIERS: (
+        f"The expected suppliers of a month (id and name) from <YYYY-MM>/{t.EXPECTED_SUPPLIERS_FILE}. {_READ_ONLY}"
+    ),
     t.QUERY: (
         "Run exactly one SQL SELECT statement (SQLite) on the document index and return at most "
         f"{t.QUERY_ROW_LIMIT} rows as objects; 'truncated' says whether more rows existed. Tables: "
@@ -91,7 +139,12 @@ DESCRIPTIONS = {
         "issue_date, net, vat, gross, currency): one row per document content, amounts as decimal strings; "
         "locations(path, sha256): the LAST OBSERVED locations, i.e. what the last list, extract or move saw, which "
         "may be stale; origins(id, sha256, origin_key, message_id, sender, subject, date, attachment_name): the "
-        "e-mails a document identity arrived in, several per identity, joined to identities on sha256. "
+        "e-mails a document identity arrived in, several per identity, joined to identities on sha256; "
+        "documents(doc_id, month, sha256, source_eml, attachment_position, attachment_name, media_type, path, status, "
+        "counted, duplicate_of, decision_source, classified, document_type, supplier, document_number, issue_date, "
+        "net, vat_rate, vat, total, currency): one row per collected attachment of the monthly graph. "
+        f"{t.CURRENT_DOCUMENTS}: the counted documents rows whose file is current (excluded and duplicate documents "
+        "are not in it), a temporary table of this call only. "
         f"{t.CURRENT_LOCATIONS}(path, sha256, month): the VERIFIED current locations, checked against the files at "
         "call time (a deleted or replaced file is not in it); it is a temporary table of this call only and the way "
         "to list a month's documents without changing anything (e.g. SELECT path, sha256 FROM "
@@ -108,6 +161,7 @@ class VatLine(TypedDict):
 
 Month = Annotated[str, Field(description="Accounting month as YYYY-MM, e.g. '2026-11'.")]
 RelPath = Annotated[str, Field(description="Path relative to the working directory, with '/' separators.")]
+DocId = Annotated[str, Field(description="Document id: 16 lowercase hex characters.")]
 Amount = Annotated[str, Field(description="Decimal string with at most two decimals, e.g. '123.45'.")]
 
 
@@ -179,6 +233,60 @@ def build_server(root: str | Path) -> FastMCP:
     @mcp.tool(name=t.VAT, description=DESCRIPTIONS[t.VAT], annotations=read_only)
     def calculate_vat_totals(lines: list[VatLine]) -> dict[str, Any]:
         return _call(t.VAT, folio.calculate_vat_totals, [dict(line) for line in lines])
+
+    @mcp.tool(name=t.COLLECT, description=DESCRIPTIONS[t.COLLECT], annotations=mutating)
+    def collect_email_documents(month: Month, source_folder: RelPath, target_folder: RelPath) -> dict[str, Any]:
+        return _call(t.COLLECT, folio.collect_email_documents, month, source_folder, target_folder)
+
+    @mcp.tool(name=t.READ_DOCUMENT, description=DESCRIPTIONS[t.READ_DOCUMENT], annotations=read_only)
+    def read_document(doc_id: DocId) -> dict[str, Any]:
+        return _call(t.READ_DOCUMENT, folio.read_document, doc_id)
+
+    @mcp.tool(name=t.MOVE_BY_ID, description=DESCRIPTIONS[t.MOVE_BY_ID], annotations=mutating)
+    def move_document_by_id(doc_id: DocId, target: RelPath) -> dict[str, Any]:
+        return _call(t.MOVE_BY_ID, folio.move_document_by_id, doc_id, target)
+
+    @mcp.tool(name=t.COPY_BY_ID, description=DESCRIPTIONS[t.COPY_BY_ID], annotations=mutating)
+    def copy_document_by_id(doc_id: DocId, target: RelPath) -> dict[str, Any]:
+        return _call(t.COPY_BY_ID, folio.copy_document_by_id, doc_id, target)
+
+    @mcp.tool(name=t.RECORD_ENTRY, description=DESCRIPTIONS[t.RECORD_ENTRY], annotations=mutating)
+    def record_document_entry(
+        doc_id: DocId,
+        path: RelPath,
+        status: str,
+        counted: bool,
+        classification: dict[str, str | None] | None = None,
+        decision_source: str | None = None,
+        duplicate_of: str | None = None,
+    ) -> dict[str, Any]:
+        return _call(
+            t.RECORD_ENTRY,
+            folio.record_document_entry,
+            doc_id,
+            path,
+            status,
+            counted,
+            classification=classification,
+            decision_source=decision_source,
+            duplicate_of=duplicate_of,
+        )
+
+    @mcp.tool(name=t.WRITE_FILE, description=DESCRIPTIONS[t.WRITE_FILE], annotations=mutating)
+    def write_new_file(path: RelPath, content: str) -> dict[str, Any]:
+        return _call(t.WRITE_FILE, folio.write_new_file, path, content)
+
+    @mcp.tool(name=t.RENAME_FOLDER, description=DESCRIPTIONS[t.RENAME_FOLDER], annotations=mutating)
+    def rename_folder(source: RelPath, target: RelPath) -> dict[str, Any]:
+        return _call(t.RENAME_FOLDER, folio.rename_folder, source, target)
+
+    @mcp.tool(name=t.LIST_FOLDER, description=DESCRIPTIONS[t.LIST_FOLDER], annotations=read_only)
+    def list_folder(path: RelPath) -> dict[str, Any]:
+        return _call(t.LIST_FOLDER, folio.list_folder, path)
+
+    @mcp.tool(name=t.SUPPLIERS, description=DESCRIPTIONS[t.SUPPLIERS], annotations=read_only)
+    def expected_suppliers(month: Month) -> dict[str, Any]:
+        return _call(t.SUPPLIERS, folio.expected_suppliers, month)
 
     @mcp.tool(name=t.QUERY, description=DESCRIPTIONS[t.QUERY], annotations=read_only)
     def query_index(sql: Annotated[str, Field(description="One SQLite SELECT statement.")]) -> dict[str, Any]:

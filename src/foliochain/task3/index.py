@@ -3,6 +3,11 @@
 A document's identity is the SHA-256 of its content. Month, classification and e-mail origins belong to the
 identity; ``locations`` holds the paths where the identity was last observed. Only list and extract create the
 index and identities; every other tool opens it read-only or fails when it does not exist.
+
+The monthly graph (#9) adds ``documents``: one row per collected attachment, keyed by a stable document id
+derived from the SHA-256, the source ``.eml`` and the attachment position, so byte-identical attachments from
+different e-mails keep separate rows. Rows are never merged by SHA-256 or by path; ``counted`` = 0 marks an
+excluded or duplicate document that completeness and the Q&A queries (#10) ignore. Only collect creates rows.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ from urllib.parse import quote
 
 from foliochain.task3.workspace import INDEX_DB, INDEX_DIR, ToolInputError, Workspace
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS identities (
@@ -50,7 +55,58 @@ CREATE TABLE IF NOT EXISTS origins (
     attachment_name TEXT NOT NULL,
     UNIQUE (sha256, origin_key)
 );
+CREATE TABLE IF NOT EXISTS documents (
+    doc_id TEXT PRIMARY KEY,
+    month TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    source_eml TEXT NOT NULL,
+    attachment_position INTEGER NOT NULL,
+    attachment_name TEXT NOT NULL,
+    media_type TEXT,
+    path TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'collected',
+    counted INTEGER NOT NULL DEFAULT 1,
+    duplicate_of TEXT,
+    decision_source TEXT,
+    classified INTEGER NOT NULL DEFAULT 0,
+    document_type TEXT,
+    supplier TEXT,
+    document_number TEXT,
+    issue_date TEXT,
+    net TEXT,
+    vat_rate TEXT,
+    vat TEXT,
+    total TEXT,
+    currency TEXT,
+    UNIQUE (source_eml, attachment_position)
+);
+CREATE INDEX IF NOT EXISTS documents_month ON documents(month);
 """
+
+DOCUMENT_COLUMNS = (
+    "doc_id",
+    "month",
+    "sha256",
+    "source_eml",
+    "attachment_position",
+    "attachment_name",
+    "media_type",
+    "path",
+    "status",
+    "counted",
+    "duplicate_of",
+    "decision_source",
+    "classified",
+    "document_type",
+    "supplier",
+    "document_number",
+    "issue_date",
+    "net",
+    "vat_rate",
+    "vat",
+    "total",
+    "currency",
+)
 
 NO_INDEX = (
     f"No document index exists yet in this working directory ({INDEX_DIR}/{INDEX_DB}). "
@@ -192,3 +248,23 @@ def add_origin(
         (sha256, key, message_id, sender, subject, date, attachment_name),
     )
     return cursor.rowcount == 1
+
+
+# Documents (one row per collected attachment, #9)
+
+
+def document_row(conn: sqlite3.Connection, doc_id: str) -> dict[str, object] | None:
+    row = conn.execute(f"SELECT {', '.join(DOCUMENT_COLUMNS)} FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    return None if row is None else dict(zip(DOCUMENT_COLUMNS, row, strict=True))
+
+
+def month_documents(conn: sqlite3.Connection, month: str) -> list[dict[str, object]]:
+    rows = conn.execute(
+        f"SELECT {', '.join(DOCUMENT_COLUMNS)} FROM documents WHERE month = ? ORDER BY source_eml, attachment_position",
+        (month,),
+    )
+    return [dict(zip(DOCUMENT_COLUMNS, row, strict=True)) for row in rows]
+
+
+def set_document_path(conn: sqlite3.Connection, doc_id: str, path: str) -> None:
+    conn.execute("UPDATE documents SET path = ? WHERE doc_id = ?", (path, doc_id))

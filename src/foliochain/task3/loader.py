@@ -114,7 +114,7 @@ async def load_tools(
 ) -> list[BaseTool]:
     """LangChain tools of ``folio-tools`` and the read-only filesystem tools, all confined to ``working_dir``.
 
-    ``read_only=True`` returns only query, completeness, VAT and the filesystem read-only tools. Raises
+    ``read_only=True`` returns only the read-only ``folio-tools`` and the filesystem read-only tools. Raises
     :class:`MissingCommandError` when ``npx`` is not on ``PATH``.
     """
     client = MultiServerMCPClient(
