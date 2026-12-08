@@ -326,17 +326,19 @@ def tree(root: Path) -> dict[Path, tuple[bytes | None, int]]:
     return {p: (p.read_bytes() if p.is_file() else None, p.stat().st_mtime_ns) for p in root.rglob("*")}
 
 
-def test_without_manifest_generates_then_reuses_the_month(tmp_path):
+def test_without_manifest_generates_then_reuses_the_month(tmp_path, capsys):
     demo_dir = tmp_path / "demo" / "2026-11"
     client = FakeClient([message("tool_use", TOTALS_CALL), END, message("tool_use", TOTALS_CALL), END])
 
     assert main([], client_factory=client.factory, demo_dir=demo_dir) == 0
     assert (demo_dir / "manifest.json").is_file()
+    assert f"Demo month 2026-11: generated in {demo_dir}" in capsys.readouterr().out
     snapshot = tree(demo_dir)
     first = results_of(client.requests[1])[0]["content"]
 
     assert main([], client_factory=client.factory, demo_dir=demo_dir) == 0
     assert tree(demo_dir) == snapshot
+    assert f"Demo month 2026-11: reused in {demo_dir}" in capsys.readouterr().out
     assert results_of(client.requests[3])[0]["content"] == first
     assert json.loads(first)["invoice_count"] > 0
 
@@ -349,9 +351,10 @@ def test_month_directory_that_cannot_be_used_sends_nothing(tmp_path, capsys):
     assert "cannot prepare the demo month" in capsys.readouterr().err
 
 
-def test_manifest_directory_is_accepted():
+def test_manifest_directory_is_accepted(capsys):
     client = FakeClient([END])
     assert main(["--manifest", str(FIXTURE)], client_factory=client.factory) == 0
+    assert f"Demo month 2026-11: loaded from {FIXTURE / 'manifest.json'}" in capsys.readouterr().out
 
 
 def test_manifest_option_never_generates(tmp_path, capsys):

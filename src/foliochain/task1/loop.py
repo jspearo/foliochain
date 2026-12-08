@@ -20,7 +20,7 @@ from typing import Any
 import anthropic
 
 from foliochain import config
-from foliochain.demo import DEFAULT_MONTH, DemoMonthError, Manifest, ensure_month, load_manifest
+from foliochain.demo import DEFAULT_MONTH, DemoMonthError, Manifest, ensure_month_status, load_manifest
 from foliochain.demo.model import MANIFEST_FILE
 from foliochain.task1.tools import TOOLS, ToolInputError, run_tool
 
@@ -97,17 +97,22 @@ def _fail(message: str) -> int:
     return 1
 
 
-def load_month(manifest_path: Path | None, demo_dir: Path) -> Manifest:
-    """The manifest given with ``--manifest`` (loaded only), else the demo month in ``demo_dir`` (generated once)."""
+def load_month(manifest_path: Path | None, demo_dir: Path) -> tuple[Manifest, str]:
+    """The manifest given with ``--manifest`` (loaded only), else the demo month in ``demo_dir`` (generated once).
+
+    Also returns one line saying where the month came from.
+    """
     if manifest_path is None:
-        return ensure_month(DEFAULT_MONTH, demo_dir)
+        manifest, generated = ensure_month_status(DEFAULT_MONTH, demo_dir)
+        return manifest, f"Demo month {manifest.month}: {'generated' if generated else 'reused'} in {demo_dir}"
     if manifest_path.is_dir():
-        return load_manifest(manifest_path)
-    if manifest_path.name != MANIFEST_FILE:
+        manifest_path = manifest_path / MANIFEST_FILE
+    elif manifest_path.name != MANIFEST_FILE:
         raise ValueError(f"expected a {MANIFEST_FILE} file or a month directory")
     if not manifest_path.is_file():
         raise FileNotFoundError("file not found")
-    return load_manifest(manifest_path.parent)
+    manifest = load_manifest(manifest_path.parent)
+    return manifest, f"Demo month {manifest.month}: loaded from {manifest_path}"
 
 
 def _api_error(exc: anthropic.APIError) -> str:
@@ -207,11 +212,12 @@ def main(
     except config.MissingApiKeyError as exc:
         return _fail(str(exc))
     try:
-        manifest = load_month(args.manifest, demo_dir)
+        manifest, source = load_month(args.manifest, demo_dir)
     except DemoMonthError as exc:
         return _fail(f"cannot prepare the demo month: {exc}")
     except LoadError as exc:
         where = args.manifest if args.manifest is not None else demo_dir
         return _fail(f"cannot load the manifest {where}: {type(exc).__name__}: {exc}")
+    print(source)
     client = client_factory(key.reveal())  # the only place the key is revealed
     return run_loop(client, config.model(), args.question, manifest, args.max_iterations, args.verbose)
