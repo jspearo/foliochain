@@ -5,6 +5,9 @@ description = "Homework for the AI agents course: Claude API tool use, no-code a
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.18.0",
+    "langchain-core>=1.9.2",
+    "langchain-mcp-adapters>=0.3.2",
+    "mcp>=1.30.0",
     "pillow>=13.0.0",
     "pyyaml>=6.0.4",
 ]
