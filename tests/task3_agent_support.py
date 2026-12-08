@@ -213,13 +213,18 @@ SPECIAL = {
     "excluded": (pdf("special-excluded"), fields(supplier="dodavatel-b", number="X-9", confidence=0.5)),
     "receipt": (
         pdf("special-receipt"),
-        fields(supplier="dodavatel-b", number="R-5", document_type="receipt", net=None, rate=None, vat=None,
-               total="15.00"),
+        fields(
+            supplier="dodavatel-b", number="R-5", document_type="receipt", net=None, rate=None, vat=None, total="15.00"
+        ),
     ),  # fmt: skip
-    "odd_rate": (pdf("special-odd-rate"), fields(supplier="dodavatel-c", number="C-3", net="50.00", rate="0.10",
-                                                 vat="5.00", total="55.00")),  # fmt: skip
-    "plain": (pdf("special-plain"), fields(supplier="dodavatel-b", number="B-7", net="10.00", rate="0.19",
-                                           vat="1.90", total="11.90")),  # fmt: skip
+    "odd_rate": (
+        pdf("special-odd-rate"),
+        fields(supplier="dodavatel-c", number="C-3", net="50.00", rate="0.10", vat="5.00", total="55.00"),
+    ),  # fmt: skip
+    "plain": (
+        pdf("special-plain"),
+        fields(supplier="dodavatel-b", number="B-7", net="10.00", rate="0.19", vat="1.90", total="11.90"),
+    ),  # fmt: skip
 }
 SPECIAL_SUPPLIERS = ("dodavatel-a", "dodavatel-b", "dodavatel-d")
 
