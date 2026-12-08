@@ -30,6 +30,9 @@ CI (`.github/workflows/ci.yml`) runs the same; a PR without green CI is not merg
 - **English everywhere in the repo:** code, identifiers, logs, docs, READMEs (including the one for the
   lecturer), issues, PR titles and bodies, review comments, commit messages (imperative, first line up to
   72 characters, "why" in the body, `Closes #N` / `Related to #N`).
+- **No diacritics in any file:** no letters with diacritics (acute, caron, umlaut, ...) in file contents or file
+  names, including Czech or Slovak quotes and names (write them without diacritics, e.g. "Budoucnost je
+  tady"). `tests/test_no_diacritics.py` enforces it. Jano's decision 08.12.2026.
 - Messages to Jano outside the repo (chat, Slack) are in Slovak.
 
 ## Branches and PRs
