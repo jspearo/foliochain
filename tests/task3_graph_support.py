@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from foliochain.task3 import cli
 from foliochain.task3.toolbox import LocalToolBox
 
 MONTH = "2026-11"
+CENT = Decimal("0.01")
 USAGE = {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
 
 
@@ -85,10 +87,10 @@ def answer_for(doc: Any, confidence: float = 0.95) -> dict[str, Any]:
         "supplier": doc.supplier_id,
         "issue_date": doc.issue_date.isoformat(),
         "document_number": doc.invoice_number,
-        "net": str(doc.net),
+        "net": str(doc.net.quantize(CENT)),
         "vat_rate": str(doc.vat_rate),
-        "vat": str(doc.vat),
-        "total": str(doc.gross),
+        "vat": str(doc.vat.quantize(CENT)),
+        "total": str(doc.gross.quantize(CENT)),
         "currency": doc.currency,
         "confidence": confidence,
     }

@@ -131,7 +131,9 @@ def test_move_retry_after_a_failure_between_the_move_and_the_index_update(root, 
         folio.move_document_by_id(doc["doc_id"], target)
     assert (root / target).read_bytes() == SAME and not (root / doc["path"]).exists()
     with sqlite3.connect(db_file(root)) as conn:
-        assert conn.execute("SELECT path FROM documents WHERE doc_id = ?", (doc["doc_id"],)).fetchone()[0] == doc["path"]
+        assert (
+            conn.execute("SELECT path FROM documents WHERE doc_id = ?", (doc["doc_id"],)).fetchone()[0] == doc["path"]
+        )
     monkeypatch.setattr(idx, "set_document_path", original)
     retry = FolioTools(root).move_document_by_id(doc["doc_id"], target)
     assert retry["status"] == "completed"
