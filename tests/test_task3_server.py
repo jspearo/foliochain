@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -224,7 +225,11 @@ def test_select_tools_refuses_unknown_and_duplicate_names():
 
 
 def _cached_or_skip(npx: str, probe: Path) -> None:
-    """Skip unless the pinned package starts from the local npm cache (it is never downloaded)."""
+    """Skip only when the pinned package is not in the local npm cache (it is never downloaded).
+
+    npm reports a cache miss in offline mode as ``code ENOTCACHED``. Any other startup failure (an incompatible
+    Node, bad arguments, a crashing server) is a test failure with npm's output, so a regression is not hidden.
+    """
     result = subprocess.run(
         [npx, "--yes", f"{FS_PACKAGE}@{FS_VERSION}", "--read-only", "--", str(probe)],
         env={**os.environ, "npm_config_offline": "true"},
@@ -233,10 +238,36 @@ def _cached_or_skip(npx: str, probe: Path) -> None:
         text=True,
         timeout=120,
     )
-    if result.returncode != 0 and ("ENOTCACHED" in result.stderr or "E404" in result.stderr):
+    if result.returncode == 0:
+        return
+    if re.search(r"\bcode ENOTCACHED\b", result.stderr):
         pytest.skip(f"{FS_PACKAGE}@{FS_VERSION} is not in the local npm cache (offline mode)")
-    if result.returncode != 0:
-        pytest.skip(f"{FS_PACKAGE}@{FS_VERSION} does not start offline here (exit {result.returncode})")
+    pytest.fail(
+        f"{FS_PACKAGE}@{FS_VERSION} failed to start offline (exit {result.returncode})\n"
+        f"stdout:\n{result.stdout[-2000:]}\nstderr:\n{result.stderr[-2000:]}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "outcome"),
+    [
+        (0, "npm warn EBADENGINE Unsupported engine\n", None),
+        (1, "npm error code ENOTCACHED\nnpm error request to https://registry.npmjs.org/x failed\n", pytest.skip),
+        (1, "npm error code E404\nnpm error 404 Not Found\n", pytest.fail),
+        (1, "SyntaxError: Unexpected token\n", pytest.fail),
+        (2, "Usage: mcp-server-filesystem [allowed-directory]\n", pytest.fail),
+    ],
+)
+def test_only_a_cache_miss_skips_the_opt_in_test(tmp_path, monkeypatch, returncode, stderr, outcome):
+    completed = subprocess.CompletedProcess(args=[], returncode=returncode, stdout="", stderr=stderr)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: completed)
+    if outcome is None:
+        _cached_or_skip("npx", tmp_path)
+        return
+    with pytest.raises(outcome.Exception) as raised:
+        _cached_or_skip("npx", tmp_path)
+    if outcome is pytest.fail:
+        assert stderr.strip() in str(raised.value)
 
 
 @pytest.mark.skipif(os.environ.get("FOLIOCHAIN_TEST_FS_MCP") != "1", reason="set FOLIOCHAIN_TEST_FS_MCP=1 to run")
