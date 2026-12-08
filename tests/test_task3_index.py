@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import errno
+import os
+from pathlib import Path
+
 import pytest
 from task3_support import MONTH, db_bytes, demo_root, eml, expected_config, pdf, sha, snapshot, write
 
+from foliochain.task3 import tools as tools_module
 from foliochain.task3.tools import FolioTools
 from foliochain.task3.workspace import INDEX_DIR, ToolInputError
 
@@ -194,6 +199,96 @@ def test_move_refuses_an_existing_target_and_a_missing_source(tmp_path):
         tools.move_document(a, f"{MONTH}/other.pdf")
     before.pop(a)
     assert snapshot(root) == before
+
+
+class _FullDisk:
+    """A file handle whose first write lands half its bytes and then fails as on a full disk."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.handle.close()
+
+    def write(self, data):
+        self.handle.write(data[: len(data) // 2])
+        self.handle.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def _no_hard_links(monkeypatch):
+    def link(*args, **kwargs):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(os, "link", link)
+
+
+MOVE_SOURCE = f"{MONTH}/documents/doc-01-trade-journal.pdf"
+MOVE_TARGET = f"{MONTH}/sorted/2026/doc.pdf"
+
+
+def _failed_move_changes_nothing(root, tools, error):
+    before = snapshot(root)
+    with pytest.raises(error):
+        tools.move_document(MOVE_SOURCE, MOVE_TARGET)
+    assert snapshot(root) == before  # no partial target, no new folders, source and DB unchanged
+    assert not (root / MONTH / "sorted").exists()
+    assert [r["path"] for r in query(tools, f"SELECT path FROM locations WHERE path = '{MOVE_SOURCE}'")] == [
+        MOVE_SOURCE
+    ]
+
+
+def test_failed_copy_removes_the_partial_target(tmp_path, monkeypatch):
+    root, _ = demo_root(tmp_path)
+    tools = FolioTools(root)
+    tools.list_month_documents(MONTH)
+    _no_hard_links(monkeypatch)
+    real_open = Path.open
+
+    def open_on_full_disk(self, mode="r", *args, **kwargs):
+        handle = real_open(self, mode, *args, **kwargs)
+        return _FullDisk(handle) if mode == "xb" else handle
+
+    monkeypatch.setattr(Path, "open", open_on_full_disk)
+    _failed_move_changes_nothing(root, tools, ToolInputError)
+
+
+@pytest.mark.parametrize("hard_links", [True, False], ids=["link", "copy"])
+def test_failed_source_removal_removes_the_target(tmp_path, monkeypatch, hard_links):
+    root, _ = demo_root(tmp_path)
+    tools = FolioTools(root)
+    tools.list_month_documents(MONTH)
+    if not hard_links:
+        _no_hard_links(monkeypatch)
+    real_unlink = os.unlink
+    source = root / MOVE_SOURCE
+
+    def unlink(path, *args, **kwargs):
+        if Path(path) == source:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    _failed_move_changes_nothing(root, tools, ToolInputError)
+
+
+def test_failed_hash_after_the_move_puts_the_file_back(tmp_path, monkeypatch):
+    root, _ = demo_root(tmp_path)
+    tools = FolioTools(root)
+    tools.list_month_documents(MONTH)
+    real_hash = tools_module.sha256_file
+    target = root / MOVE_TARGET
+
+    def sha256_file(path):
+        if Path(path) == target:
+            raise OSError(errno.EIO, "Input/output error")
+        return real_hash(path)
+
+    monkeypatch.setattr(tools_module, "sha256_file", sha256_file)
+    _failed_move_changes_nothing(root, tools, OSError)
 
 
 # Origins

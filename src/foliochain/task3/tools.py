@@ -273,16 +273,15 @@ class FolioTools:
             except OSError as exc:
                 _remove_folders(created)
                 raise ToolInputError(f"cannot move {source} to {target} ({exc.strerror or 'error'})") from None
-            moved = sha256_file(target_path)
-            if moved != digest:  # changed between the check and the move: put it back, change nothing
-                _move_no_clobber(target_path, source_path)
-                _remove_folders(created)
-                raise ToolInputError(f"{source} changed while it was being moved. {list_first}")
+            # Anything failing from here on (hashing, a changed file, the commit) puts the file back, so the
+            # rolled-back index and the files agree again.
             try:
+                moved = sha256_file(target_path)
+                if moved != digest:  # changed between the check and the move
+                    raise ToolInputError(f"{source} changed while it was being moved. {list_first}")
                 conn.execute("COMMIT")
-            except sqlite3.Error:
-                _move_no_clobber(target_path, source_path)
-                _remove_folders(created)
+            except BaseException:
+                _undo_move(source, target, source_path, target_path, created)
                 raise
         return {"old_path": source, "new_path": target, "sha256": moved}
 
@@ -532,16 +531,54 @@ def _sha256(data: bytes) -> str:
 
 
 def _move_no_clobber(source: Path, target: Path) -> None:
-    """Move a file without ever replacing an existing target (hard link, then unlink the source)."""
+    """Move a file without ever replacing an existing target (hard link, then unlink the source).
+
+    If the move fails, the target this call created is removed again and the source is left as it was.
+    """
     try:
         os.link(source, target, follow_symlinks=False)
     except FileExistsError:
         raise
     except OSError:  # no hard links here (another filesystem, FAT): copy into a new file instead
-        with source.open("rb") as src, target.open("xb") as dst:
-            while chunk := src.read(1 << 20):
-                dst.write(chunk)
-    os.unlink(source)
+        _copy_to_new_file(source, target)
+    try:
+        os.unlink(source)
+    except BaseException:
+        _discard(target)
+        raise
+
+
+def _copy_to_new_file(source: Path, target: Path) -> None:
+    """Copy ``source`` into a new file ``target``; a partial copy is removed when the copy fails."""
+    with source.open("rb") as src:
+        dst = target.open("xb")  # FileExistsError before anything is created
+        try:
+            with dst:
+                while chunk := src.read(1 << 20):
+                    dst.write(chunk)
+        except BaseException:
+            _discard(target)
+            raise
+
+
+def _discard(created: Path) -> None:
+    """Remove a file this tool created moments ago (a hard link or a copy, never the only copy of a document)."""
+    try:
+        os.unlink(created)
+    except OSError:
+        pass
+
+
+def _undo_move(source: str, target: str, source_path: Path, target_path: Path, created: list[Path]) -> None:
+    """Put a moved file back at its source and remove the folders the move created."""
+    try:
+        _move_no_clobber(target_path, source_path)
+    except OSError as exc:
+        raise ToolInputError(
+            f"the move of {source} failed and the file could not be put back ({exc.strerror or 'error'}); "
+            f"it is now at {target} and the index was not changed. List the month again."
+        ) from None
+    _remove_folders(created)
 
 
 def _remove_folders(created: list[Path]) -> None:
