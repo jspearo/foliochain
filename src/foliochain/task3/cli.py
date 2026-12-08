@@ -9,6 +9,12 @@ folio-tools did not start; nothing is deleted and a re-run resumes), 130 Ctrl-C 
 ``python -m foliochain.task3 set-aside --month YYYY-MM --workdir DIR`` is the one recovery that needs a decision:
 it renames a ``package/`` that does not match the expected package to ``package.set-aside-NNN/`` (nothing is
 deleted), so that ``process`` can build the package again. Repeating it is harmless.
+
+``python -m foliochain.task3 ask --workdir DIR --month YYYY-MM ["question"]`` answers questions about a month the
+graph has indexed (#10), with the ReAct agent over the month-bound read-only ``folio-tools`` tools: one question, or
+an interactive session without one. Exit codes: 0 answered (or the session ended), 2 the month cannot be asked
+about (checked in order: the month, the working directory, a corrupt state, no readiness record, another month,
+the API key; no model call), 4 the tools or the model failed, 5 the step budget ended the question.
 """
 
 from __future__ import annotations
@@ -22,16 +28,20 @@ from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any, TextIO
 
+from langchain_core.messages import BaseMessage
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
 from foliochain.config import LAUNCHER, MissingApiKeyError
 from foliochain.demo import InvalidMonthError, generate_month, parse_month
+from foliochain.task3 import agent as a
 from foliochain.task3 import classification as c
 from foliochain.task3 import graph as g
 from foliochain.task3 import prepare as p
+from foliochain.task3 import processed
 from foliochain.task3 import tools as t
-from foliochain.task3.model import LiveModelFactory, ModelFactory
+from foliochain.task3.model import LiveAgentModelFactory, LiveModelFactory, ModelFactory
 from foliochain.task3.report import build_report, latest_report, write_revision
 from foliochain.task3.toolbox import ToolBox, ToolRefused, mcp_toolbox
 
@@ -39,10 +49,13 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_EOF = 3
 EXIT_FAILED = 4
+EXIT_CAPPED = 5
 EXIT_INTERRUPTED = 130
 PROG = "python -m foliochain.task3"
 
 ToolBoxFactory = Callable[[Path], AbstractAsyncContextManager[ToolBox]]
+AgentToolsFactory = Callable[[Path, str], AbstractAsyncContextManager[list[BaseTool]]]
+END_WORDS = ("exit",)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -75,6 +88,7 @@ def main(
     *,
     model_factory: ModelFactory | None = None,
     toolbox_factory: ToolBoxFactory | None = None,
+    agent_tools_factory: AgentToolsFactory | None = None,
     generate: p.Generate = generate_month,
     stdin: TextIO | None = None,
     stdout: TextIO | None = None,
@@ -92,6 +106,10 @@ def main(
     )
     set_aside.add_argument("--month", required=True, help="the month as YYYY-MM")
     set_aside.add_argument("--workdir", required=True, type=Path, help="the working directory of process")
+    ask = commands.add_parser("ask", help="ask the Q&A agent about a processed month (interactive without a question)")
+    ask.add_argument("--workdir", required=True, type=Path, help="the working directory of process")
+    ask.add_argument("--month", required=True, help="the processed month as YYYY-MM")
+    ask.add_argument("question", nargs="?", help="one question; without it an interactive session starts")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse already printed the message
@@ -106,6 +124,12 @@ def main(
             return asyncio.run(_set_aside_package(args.month, args.workdir, toolbox_factory or mcp_toolbox, io))
         except KeyboardInterrupt:
             io.error("interrupted (Ctrl-C); run the same command again")
+            return EXIT_INTERRUPTED
+    if args.command == "ask":
+        try:
+            return _ask(args.month, args.workdir, args.question, model_factory, agent_tools_factory, io)
+        except KeyboardInterrupt:
+            io.error("interrupted (Ctrl-C)")
             return EXIT_INTERRUPTED
     factory = model_factory or LiveModelFactory()
     try:
@@ -306,6 +330,84 @@ async def _set_aside_package(month: str, workdir_arg: Path, toolbox_factory: Too
     else:
         io.say(f"{package}/ is kept as {moved}/. Run process again to build the package.")
     return EXIT_OK
+
+
+def _ask(
+    month: str,
+    workdir: Path,
+    question: str | None,
+    model_factory: ModelFactory | None,
+    tools_factory: AgentToolsFactory | None,
+    io: _Io,
+) -> int:
+    """Check that the month can be asked about (no model call before that), then answer or run a session."""
+    try:
+        month_data = processed.open_processed_month(workdir, month)
+    except processed.ProcessedMonthError as exc:
+        io.error(str(exc))
+        return EXIT_USAGE
+    if question is not None and not question.strip():
+        io.error("the question is empty; omit it to start an interactive session")
+        return EXIT_USAGE
+    factory = model_factory or LiveAgentModelFactory()
+    try:
+        factory.check()
+    except MissingApiKeyError as exc:
+        io.error(str(exc))
+        return EXIT_USAGE
+    if month_data.run.notice:
+        io.say(month_data.run.notice)
+    if tools_factory is None:
+        from foliochain.task3.loader import month_tools_session as tools_factory  # starts the folio-tools server
+    return asyncio.run(_ask_session(month_data, question, factory, tools_factory, io))
+
+
+async def _ask_session(
+    month_data: processed.ProcessedMonth,
+    question: str | None,
+    factory: ModelFactory,
+    tools_factory: AgentToolsFactory,
+    io: _Io,
+) -> int:
+    try:
+        async with tools_factory(month_data.workdir, month_data.month) as tools:
+            agent = a.build_agent(factory.create(), tools, month_data.month)
+            if question is not None:
+                answer = await _answer(agent, [], question, io)
+                if answer is None:
+                    return EXIT_FAILED
+                return EXIT_CAPPED if answer.capped else EXIT_OK
+            io.say(f"Questions about {month_data.month}; an empty line, exit or EOF ends the session.")
+            history: list[BaseMessage] = []
+            while True:
+                line = io.ask("> ")
+                if line is None or not line.strip() or line.strip().casefold() in END_WORDS:
+                    return EXIT_OK
+                answer = await _answer(agent, history, line.strip(), io)
+                if answer is not None:
+                    history = answer.history
+    except Exception as exc:  # starting or talking to folio-tools failed: one line, no traceback
+        io.error(f"the agent's tools failed ({type(exc).__name__}); nothing was changed")
+        return EXIT_FAILED
+
+
+async def _answer(agent: Any, history: list[BaseMessage], question: str, io: _Io) -> a.Answer | None:
+    """Ask one question and print the answer and the tools used; ``None`` when the model call failed."""
+    try:
+        answer = await a.ask(agent, history, question)
+    except Exception as exc:  # the message may quote the request; only the type is printed
+        io.error(f"the model call failed ({type(exc).__name__}); nothing was changed")
+        return None
+    if answer.capped:
+        io.error(a.CAP_MESSAGE)
+    else:
+        io.say(a.printable(answer.text))
+    io.say("")
+    io.say("Tools used:" if answer.tools else "Tools used: none")
+    for number, use in enumerate(answer.tools, start=1):
+        arguments = json.dumps(use.args, ensure_ascii=True, sort_keys=True)
+        io.say(a.printable(f"  {number}. {use.name} {arguments} -> {use.summary}"))
+    return answer
 
 
 def _finished(io: _Io, values: dict[str, Any], reports_dir: Path, workdir: Path, *, already: bool) -> int:

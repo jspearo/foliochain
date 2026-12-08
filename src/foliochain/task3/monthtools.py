@@ -190,7 +190,7 @@ class MonthTools:
 def _only_the_view(action: int, arg1: object, arg2: object, database: object, *_: object) -> int:
     """SQLite authorizer: SELECT, functions and reading :data:`VIEW` in ``main``; everything else is denied."""
     if action == sqlite3.SQLITE_READ:
-        return sqlite3.SQLITE_OK if arg1 == VIEW and database == "main" else sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK if arg1 == VIEW and database in ("main", None) else sqlite3.SQLITE_DENY
     if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, getattr(sqlite3, "SQLITE_RECURSIVE", 33)):
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY

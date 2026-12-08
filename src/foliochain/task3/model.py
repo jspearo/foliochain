@@ -14,6 +14,7 @@ from langchain_core.language_models import BaseChatModel
 from foliochain import config
 
 MAX_TOKENS = 1024
+AGENT_MAX_TOKENS = 2048
 
 
 class ModelFactory(Protocol):
@@ -30,7 +31,19 @@ class LiveModelFactory:
         config.api_key()
 
     def create(self) -> BaseChatModel:
-        from langchain_anthropic import ChatAnthropic
+        return chat_anthropic(MAX_TOKENS)
 
-        key = config.api_key()
-        return ChatAnthropic(model=config.model(), api_key=key.reveal(), max_tokens=MAX_TOKENS, max_retries=2)
+
+class LiveAgentModelFactory(LiveModelFactory):
+    """``ChatAnthropic`` for the Q&A agent (#10): the same configuration; the agent binds its read-only tools."""
+
+    def create(self) -> BaseChatModel:
+        return chat_anthropic(AGENT_MAX_TOKENS)
+
+
+def chat_anthropic(max_tokens: int) -> BaseChatModel:
+    """The one place that reveals the API key: it builds the live client."""
+    from langchain_anthropic import ChatAnthropic
+
+    key = config.api_key()
+    return ChatAnthropic(model=config.model(), api_key=key.reveal(), max_tokens=max_tokens, max_retries=2)
