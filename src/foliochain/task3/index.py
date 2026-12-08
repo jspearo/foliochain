@@ -85,7 +85,8 @@ def open_writable(workspace: Workspace, *, create: bool) -> Iterator[sqlite3.Con
                 conn.execute(statement)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         yield conn
-        conn.execute("COMMIT")
+        if conn.in_transaction:  # a caller may commit itself (move commits before it reports success)
+            conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
