@@ -164,8 +164,9 @@ function New-StackPassword {
 
 function Test-StackPassword {
     # SCRAM needs the SASLprep form of a password; for printable ASCII that is the password itself.
+    # \A and \z, not ^ and $: .NET's $ also matches before a final LF, which the login probe's read would strip.
     param([AllowNull()][AllowEmptyString()][string]$Password)
-    [bool]$Password -and $Password -cmatch '^[\x20-\x7E]+$'
+    [bool]$Password -and $Password -cmatch '\A[\x20-\x7E]+\z'
 }
 
 function ConvertTo-ScramVerifier {

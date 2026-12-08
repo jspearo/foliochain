@@ -315,6 +315,9 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             @{ Case = 'a password that is not printable ASCII'; Pattern = 'printable ASCII; nothing was changed\. Run: pwsh task2/stack.ps1 repair'; Fakes = @{ Items = @(
                         @{ id = 'item-a'; type = 1; name = 'foliochain/task2-postgres-admin'; login = @{ password = "fictional`npassword" } }) }
             }
+            @{ Case = 'a password ending in a line feed'; Pattern = 'printable ASCII; nothing was changed\. Run: pwsh task2/stack.ps1 repair'; Fakes = @{ Items = @(
+                        @{ id = 'item-a'; type = 1; name = 'foliochain/task2-postgres-admin'; login = @{ password = "fictionalAdminPassword0123456789`n" } }) }
+            }
             @{ Case = 'malformed list output'; Pattern = 'malformed output'; Fakes = @{ Items = @() }; ListOutput = 'not json' }
         ) {
             $fakes = $Fakes
@@ -563,6 +566,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
         It 'stores a new random password in an item with <Case>, and up sets the role to it' -ForEach @(
             @{ Case = 'no password'; Password = $null }
             @{ Case = 'a password that is not printable ASCII'; Password = "fictional`npassword" }
+            @{ Case = 'a password ending in a line feed'; Password = "fictionalReaderPassword012345678`n" }
         ) {
             New-Fakes -Items @((New-LoginItem $AdminItem $AdminPassword), (New-LoginItem $ReaderItem $Password -Id 'item-r'))
             $r = Invoke-Stack @('repair')
