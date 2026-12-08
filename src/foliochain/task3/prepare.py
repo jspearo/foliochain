@@ -1,0 +1,71 @@
+"""Demo preparation before the graph starts: the fictional month of #3 published as the month's inputs.
+
+The month is generated into a fresh staging directory ``<workdir>/.foliochain/staging/<YYYY-MM>/`` (same
+filesystem as the inputs) through #3's public API and published with one atomic rename to ``<workdir>/<YYYY-MM>/``.
+A published input location is therefore always a complete month. An abandoned staging directory (a failed or
+interrupted preparation) is removed first; that removal is the only deletion outside ``folio-tools``. The
+manifest that #3 returns is discarded here: nothing from it reaches the graph.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+from foliochain.demo import generate_month, parse_month
+from foliochain.task3.workspace import INDEX_DIR
+
+STATE_DIR = INDEX_DIR
+STAGING_DIR = "staging"
+CHECKPOINT_DB = "checkpoints.sqlite"
+
+Generate = Callable[[str, Path], object]
+
+
+class PreparationError(RuntimeError):
+    """The demo month cannot be prepared; the input location was not created."""
+
+
+def inputs_dir(workdir: Path, month: str) -> Path:
+    return workdir / month
+
+
+def state_dir(workdir: Path) -> Path:
+    """``<workdir>/.foliochain/`` (checkpoints, staging and the #8 index), created if missing and kept inside."""
+    path = workdir / STATE_DIR
+    path.mkdir(exist_ok=True)
+    if path.is_symlink() or not path.resolve().is_relative_to(workdir.resolve()):
+        raise PreparationError(f"{STATE_DIR}/ must be a folder inside the working directory, not a link")
+    return path
+
+
+def staging_dir(workdir: Path, month: str) -> Path:
+    parse_month(month)  # a month is YYYY-MM, so the path cannot leave the staging folder
+    return state_dir(workdir) / STAGING_DIR / month
+
+
+def prepare_demo_month(workdir: Path, month: str, generate: Generate = generate_month) -> bool:
+    """Prepare and publish the demo month unless its input location exists; return whether it was prepared."""
+    inputs = inputs_dir(workdir, month)
+    if os.path.lexists(inputs):
+        return False
+    staging = staging_dir(workdir, month)
+    remove_abandoned_staging(workdir, month)
+    staging.parent.mkdir(exist_ok=True)
+    if staging.parent.is_symlink():
+        raise PreparationError(f"{STATE_DIR}/{STAGING_DIR}/ must be a folder, not a link")
+    staging.mkdir()
+    generate(month, staging)  # #3's API; the returned manifest is deliberately dropped
+    os.rename(staging, inputs)
+    return True
+
+
+def remove_abandoned_staging(workdir: Path, month: str) -> None:
+    """Remove ``.foliochain/staging/<month>`` left by an earlier preparation (only that path, never anything else)."""
+    staging = staging_dir(workdir, month)
+    if staging.is_symlink():
+        staging.unlink()
+    elif staging.exists():
+        shutil.rmtree(staging)
