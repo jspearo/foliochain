@@ -19,4 +19,14 @@ jobs:
         run: |
           bad=$(git ls-files --eol | awk '$1 == "i/crlf" {print $NF}' | grep -Ev '\.(bat|cmd)$' || true)
           test -z "$bad" || { echo "CRLF files:"; echo "$bad"; exit 1; }
-  # Stack-specific jobs (lint, tests) come with the issue that introduces the stack; keep AGENTS.md in sync.
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run python -m pytest -q
+  # Jobs for task 2 (n8n / LangFlow import check) come with their issue; keep AGENTS.md in sync.

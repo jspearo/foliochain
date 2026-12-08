@@ -7,12 +7,20 @@ na VM antares, review cez Codex/Grok/Claude).
 
 Domáca úloha z kurzu „Budoucnost je tady: AI agenti“ (robot_dreams, Labaverse). Nadväzuje na
 [jspearo/folio](https://github.com/jspearo/folio) (domáca úloha #3, účtovný asistent).
-Zadanie, cieľ a stack sú v issue so štítkom `decision`; kým tam nie sú, nič neimplementuj.
+Zhrnutia zadaní: `docs/zadania/` (doslovné znenia sú mimo repa), rozbor a plán: `docs/analyza.md`. Python 3.12+, `uv`; LLM je Claude API
+(SDK `anthropic`, `langchain-anthropic`), model z premennej `FOLIOCHAIN_MODEL`. Živé volania API platí Jano:
+v testoch a CI nikdy, len falošný klient.
 
 ## Ako overiť (spúšťaj pred každým commitom, ktorý mení kód)
 
-Stack ešte nie je zvolený. Prvé issue, ktoré ho zavedie, sem doplní presné príkazy (závislosti, lint, testy)
-a rovnaké kroky do `.github/workflows/ci.yml`. Dovtedy CI kontroluje len konce riadkov a povinné súbory.
+```bash
+uv sync                          # závislosti podľa uv.lock (nová: uv add …, commitni aj uv.lock)
+uv run ruff check .
+uv run ruff format --check .
+uv run python -m pytest -q       # testy nikdy nevolajú Claude API ani sieť (falošný klient/model)
+```
+
+Úloha 2 (n8n, LangFlow) pridá kontrolu importu JSON; issue, ktoré ju zavedie, doplní príkaz sem aj do CI.
 
 CI (`.github/workflows/ci.yml`) spúšťa to isté; PR bez zeleného CI sa nemerguje.
 
