@@ -106,6 +106,20 @@ def test_refused_call_is_a_tool_error_and_the_server_keeps_working(tmp_path):
     assert structured["total"] == {"net": "10.00", "vat": "2.30", "gross": "12.30"}
 
 
+def test_list_folder_hashes_argument_reaches_the_tool(tmp_path):
+    write(tmp_path / "docs" / "a.pdf", b"abc")
+    server = build_server(tmp_path)
+
+    async def listings():
+        plain = await server.call_tool("list_folder", {"path": "docs", "hashes": False})
+        hashed = await server.call_tool("list_folder", {"path": "docs"})
+        return [result[1] if isinstance(result, tuple) else result for result in (plain, hashed)]
+
+    plain, hashed = asyncio.run(listings())
+    assert plain["entries"] == [{"name": "a.pdf", "type": "file", "size": 3}]
+    assert "sha256" in hashed["entries"][0]
+
+
 # A real stdio session
 
 

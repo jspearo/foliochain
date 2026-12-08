@@ -818,8 +818,11 @@ class FolioTools:
         os.rename(source_path, target_path)
         return {"old_path": source, "new_path": target}
 
-    def list_folder(self, path: str) -> dict[str, Any]:
-        """Files and folders directly in ``path``, files with size and SHA-256; a missing folder lists nothing."""
+    def list_folder(self, path: str, hashes: bool = True) -> dict[str, Any]:
+        """Files and folders directly in ``path``, files with size and SHA-256; a missing folder lists nothing.
+
+        With ``hashes=False`` no file is opened: files are listed with their size only (metadata, for discovery).
+        """
         ws = self.workspace
         folder = ws.user_path(path, "path")
         resolved = ws.contained(folder)
@@ -839,8 +842,10 @@ class FolioTools:
             elif entry.is_dir(follow_symlinks=False):
                 entries.append({"name": entry.name, "type": "folder"})
             elif entry.is_file(follow_symlinks=False):
-                digest = sha256_file(Path(entry.path))
-                entries.append({"name": entry.name, "type": "file", "size": entry.stat().st_size, "sha256": digest})
+                file_entry = {"name": entry.name, "type": "file", "size": entry.stat(follow_symlinks=False).st_size}
+                if hashes:
+                    file_entry["sha256"] = sha256_file(Path(entry.path))
+                entries.append(file_entry)
             else:
                 entries.append({"name": entry.name, "type": "other"})
         return {"path": folder, "exists": True, "entries": entries}

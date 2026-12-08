@@ -6,9 +6,10 @@ import base64
 import errno
 import os
 import sqlite3
+from pathlib import Path
 
 import pytest
-from task3_support import MONTH, db_file, eml, expected_config, pdf, sha, snapshot, write
+from task3_support import MONTH, db_file, eml, expected_config, opened_files, pdf, sha, snapshot, write
 
 from foliochain.task3 import index as idx
 from foliochain.task3 import tools as t
@@ -454,6 +455,20 @@ def test_list_folder_lists_links_and_other_entries_without_following_them(root, 
         {"name": "outside", "type": "link"},
         {"name": "pipe", "type": "other"},
     ]
+
+
+def test_list_folder_without_hashes_opens_no_file(root):
+    folio = FolioTools(root)
+    folder = root / f"output/{MONTH}/package"
+    write(folder / "a.pdf", b"abc")
+    (folder / "sub").mkdir()
+    with opened_files() as opened:
+        entries = folio.list_folder(f"output/{MONTH}/package", hashes=False)["entries"]
+    assert entries == [{"name": "a.pdf", "type": "file", "size": 3}, {"name": "sub", "type": "folder"}]
+    assert not [path for path in opened if Path(path).name == "a.pdf"]
+    with opened_files() as opened:
+        assert folio.list_folder(f"output/{MONTH}/package")["entries"][0]["sha256"] == sha(b"abc")
+    assert [path for path in opened if Path(path).name == "a.pdf"]  # the recorder sees a hashing listing
 
 
 def _no_hard_links(monkeypatch, *, rename_never_replaces):

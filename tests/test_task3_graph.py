@@ -32,7 +32,7 @@ from task3_graph_support import (
     run_cli,
     toolbox_factory,
 )
-from task3_support import eml, expected_config, pdf, sha, snapshot, write
+from task3_support import eml, expected_config, opened_files, pdf, sha, snapshot, write
 
 from foliochain.demo import generate_month
 from foliochain.task3 import cli, latest_report
@@ -264,6 +264,29 @@ def test_an_existing_month_folder_without_inputs_is_a_usage_error(tmp_path, demo
     assert latest_json(tmp_path)["run"]["status"] == "completed"
 
 
+def test_a_month_folder_without_inputs_names_a_demo_command_for_a_separate_workdir(tmp_path):
+    workdir = tmp_path / "it's mine"
+    write(workdir / MONTH / "notes.txt", "not an e-mail")
+    inputs = snapshot(workdir / MONTH)
+    code, _, err = run_cli(workdir, FakeVisionModel(), demo=True)
+    demo_workdir = tmp_path / "it's mine-demo"
+    command = (
+        f"pwsh scripts/Invoke-Foliochain.ps1 uv run python -m foliochain.task3 process --month {MONTH} "
+        f"--workdir '{tmp_path.resolve()}/it''s mine-demo' --demo"  # a single-quoted PowerShell 7 string
+    )
+    assert code == 2 and command in err
+    assert cli.demo_command(MONTH, demo_workdir.resolve()) == command
+    assert not demo_workdir.exists()
+
+    for _ in range(2):  # the suggested command, twice: it prepares the separate workdir, then only reports
+        code, out, err = run_cli(demo_workdir, FakeVisionModel(answers=demo_answers()), "approve\n")
+        assert code == 0, err
+    assert "already finished" in out
+    assert latest_json(demo_workdir)["run"]["status"] == "completed"
+    assert snapshot(workdir / MONTH) == inputs  # the folder without inputs is kept as it was
+    assert not (workdir / OUT).exists()
+
+
 def test_a_finished_month_prints_the_latest_report_without_a_model_call(tmp_path):
     code, _, _ = run_cli(tmp_path, FakeVisionModel(answers=demo_answers()), "approve\n")
     assert code == 0
@@ -346,6 +369,17 @@ def test_an_existing_input_location_is_used_as_it_is(tmp_path):
     code, _, err = run_cli(tmp_path, FakeVisionModel(answers=demo_answers()), "approve\n", generate=must_not_run)
     assert code == 0, err
     assert snapshot(tmp_path / MONTH) == before  # inputs never modified
+
+
+def test_processing_never_opens_the_manifest(tmp_path):
+    prepare_demo_month(tmp_path, MONTH)
+    manifest = (tmp_path / MONTH / "manifest.json").resolve()
+    with opened_files() as opened:  # without --demo preparation is not called: only the graph and its tools run
+        code, _, err = run_cli(tmp_path, FakeVisionModel(answers=demo_answers()), "", demo=False)
+        assert code == 3, err  # the input check, collection, classification and the packaging gate
+        code, _, err = run_cli(tmp_path, FakeVisionModel(answers=demo_answers()), "approve\n", demo=False)
+        assert code == 0, err  # resume, package and report
+    assert opened and not [path for path in opened if Path(path).resolve() == manifest]
 
 
 def test_the_report_does_not_depend_on_the_manifest(tmp_path, uninterrupted):

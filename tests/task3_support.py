@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -13,6 +16,28 @@ from foliochain.demo import generate_month
 from foliochain.task3.workspace import INDEX_DB, INDEX_DIR
 
 MONTH = "2026-11"
+
+_OPENED: list[list[str]] = []  # the active recorders of opened paths
+
+
+def _record_open(event: str, args: tuple) -> None:
+    if event == "open" and _OPENED and isinstance(args[0], str | bytes | os.PathLike):
+        for opened in _OPENED:
+            opened.append(os.fsdecode(args[0]))
+
+
+sys.addaudithook(_record_open)  # an audit hook cannot be removed; it records only inside opened_files()
+
+
+@contextmanager
+def opened_files() -> Iterator[list[str]]:
+    """Every path this process opens inside the block (``open``, ``Path.open``, ``os.open`` and the like)."""
+    opened: list[str] = []
+    _OPENED.append(opened)
+    try:
+        yield opened
+    finally:
+        _OPENED.remove(opened)
 
 
 def sha(data: bytes) -> str:

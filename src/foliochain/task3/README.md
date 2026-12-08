@@ -73,10 +73,19 @@ Because inputs and outputs are separate, checkpoints and file moves can never in
 `<workdir>/<YYYY-MM>/`. A published input location is always a complete month; an existing one is used as it is. The
 manifest that #3 writes stays in the inputs, but nothing in the graph reads it: every result comes from the e-mails.
 
-Before a fresh run starts, the CLI checks through `folio-tools` (`expected_suppliers`, `list_folder`) that the input
+Before a fresh run starts, the CLI checks through `folio-tools` (`expected_suppliers`, and `list_folder` with
+`hashes` false, which reads names, types and sizes and opens no file, so the manifest is never opened) that the input
 folder has a valid `expected-monthly.yaml` and at least one `.eml` file (links are not followed, as in collection).
-Otherwise it exits with 2 before collection; `--demo` does not fill an existing folder, so the message says to add the
-inputs or to remove the folder and use `--demo`.
+Otherwise it exits with 2 before collection and changes nothing. `--demo` never fills an existing folder, so the
+message names the recovery command: the demo month in a separate working directory next to this one
+(`<workdir>-demo`), with the path quoted for PowerShell 7. It keeps the existing folder as it is, and repeating it is
+harmless (it resumes, or prints the latest report of a finished month):
+
+```powershell
+pwsh scripts/Invoke-Foliochain.ps1 uv run python -m foliochain.task3 process --month 2026-11 --workdir 'C:\data\task3-demo' --demo
+```
+
+To process your own month instead, the month folder needs its `.eml` e-mails and `expected-monthly.yaml`.
 
 ## Source order, document ids and duplicates
 
@@ -133,7 +142,8 @@ destination that is the source itself under another name, through a folder link,
 `copy_document_by_id`, `record_document_entry` (idempotent, never a second row), `write_new_file`, `rename_folder`
 (it also refuses a folder that contains an input folder once links are resolved, so inputs never move),
 `list_folder` (links and other non-regular entries are listed with their type and no SHA-256, never followed, so a
-package with an extra link never matches) and `expected_suppliers`.
+package with an extra link never matches; with `hashes` false files get their size only and no file is opened) and
+`expected_suppliers`.
 
 Every destination these tools build, such as `attachments/<doc id>/<name>`, is checked as a whole, not only the
 folder argument: a folder on the way that is a link into an input folder is refused. A new file (an extracted
@@ -230,6 +240,10 @@ deleted by hand:
   renamed to `package.partial.set-aside-NNN/` and the package built afresh; a temporary file left by a killed
   process stays in `.foliochain/tmp/` and is never read;
 - a checkpoint that ended without a report: the report is written again from the checkpointed state.
+
+A month folder without inputs stops before anything runs (exit 2, nothing changed). Its message names one command,
+`process --demo` on a separate demo working directory (see [Workdir layout](#workdir-layout)); the existing folder
+is kept as it is, and repeating the command is harmless.
 
 Only an existing `package/` that does not match the expected package needs a decision, because it may hold someone's
 files. The run then fails (exit 4) and nothing is overwritten. After checking the folder, keep it under a new name

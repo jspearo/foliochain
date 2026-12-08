@@ -127,7 +127,8 @@ DESCRIPTIONS = {
     ),
     t.LIST_FOLDER: (
         "List the files (name, size, sha256), folders, links and other entries (type only; links are never "
-        "followed) directly in path; a missing folder returns exists false. "
+        "followed) directly in path; a missing folder returns exists false. With hashes false no file is opened "
+        "and files have no sha256 (metadata only). "
         f"{_READ_ONLY}"
     ),
     t.SUPPLIERS: (
@@ -282,8 +283,8 @@ def build_server(root: str | Path) -> FastMCP:
         return _call(t.RENAME_FOLDER, folio.rename_folder, source, target)
 
     @mcp.tool(name=t.LIST_FOLDER, description=DESCRIPTIONS[t.LIST_FOLDER], annotations=read_only)
-    def list_folder(path: RelPath) -> dict[str, Any]:
-        return _call(t.LIST_FOLDER, folio.list_folder, path)
+    def list_folder(path: RelPath, hashes: bool = True) -> dict[str, Any]:
+        return _call(t.LIST_FOLDER, folio.list_folder, path, hashes)
 
     @mcp.tool(name=t.SUPPLIERS, description=DESCRIPTIONS[t.SUPPLIERS], annotations=read_only)
     def expected_suppliers(month: Month) -> dict[str, Any]:

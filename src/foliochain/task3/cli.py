@@ -24,7 +24,7 @@ from typing import Any, TextIO
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
-from foliochain.config import MissingApiKeyError
+from foliochain.config import LAUNCHER, MissingApiKeyError
 from foliochain.demo import InvalidMonthError, generate_month, parse_month
 from foliochain.task3 import classification as c
 from foliochain.task3 import graph as g
@@ -143,7 +143,7 @@ def _process(
         if not demo:
             io.error(
                 f"month {month} has no inputs in {workdir_arg} (expected the folder {month}/ with .eml e-mails); "
-                "use --demo to prepare the fictional demo month"
+                f"use --demo to prepare the fictional demo month: {demo_command(month, workdir)}"
             )
             return EXIT_USAGE
         io.say(f"Preparing the fictional demo month {month} ...")
@@ -168,10 +168,11 @@ async def _run_graph(
             if not snapshot.values or (not snapshot.next and "order" not in snapshot.values):
                 missing = await _missing_inputs(tools, month)
                 if missing:
+                    command = demo_command(month, demo_workdir(workdir))
                     io.error(
-                        f"month {month} has no inputs in {workdir}: {missing}; put the month's .eml e-mails and "
-                        f"{t.EXPECTED_SUPPLIERS_FILE} into {month}/, or remove the folder {month}/ and use --demo "
-                        "to prepare the fictional demo month"
+                        f"month {month} has no inputs in {workdir}: {missing}. Nothing was changed; --demo never "
+                        f"fills an existing {month}/ folder. To run the fictional demo month in a separate working "
+                        f"directory instead (repeating it is harmless), run: {command}"
                     )
                     return EXIT_USAGE
                 payload = g.initial_state(str(workdir), month)  # nothing collected yet: start (again)
@@ -213,7 +214,7 @@ async def _missing_inputs(tools: ToolBox, month: str) -> str | None:
         return str(exc)
     pending = [month]
     while pending:  # the folders collection walks; links are not followed, as in collection
-        listing = await tools.call(t.LIST_FOLDER, path=pending.pop())
+        listing = await tools.call(t.LIST_FOLDER, path=pending.pop(), hashes=False)  # metadata only, no file opened
         for entry in listing["entries"]:
             name = f"{listing['path']}/{entry['name']}"
             if entry["type"] == "file" and name.lower().endswith(".eml"):
@@ -221,6 +222,17 @@ async def _missing_inputs(tools: ToolBox, month: str) -> str | None:
             if entry["type"] == "folder":
                 pending.append(name)
     return f"the folder {month}/ holds no .eml e-mail"
+
+
+def demo_workdir(workdir: Path) -> Path:
+    """The separate working directory suggested for the demo month when ``workdir`` holds a month without inputs."""
+    return workdir.with_name(f"{workdir.name}-demo") if workdir.name else workdir / "foliochain-demo"
+
+
+def demo_command(month: str, workdir: Path) -> str:
+    """The ``process --demo`` command for ``workdir``, through the #2 launcher, quoted for PowerShell 7."""
+    quoted = "'" + str(workdir).replace("'", "''") + "'"  # a single-quoted PowerShell string is taken literally
+    return f"pwsh {LAUNCHER} uv run {PROG} process --month {month} --workdir {quoted} --demo"
 
 
 async def _set_aside_package(month: str, workdir_arg: Path, toolbox_factory: ToolBoxFactory, io: _Io) -> int:
