@@ -116,10 +116,10 @@ ALL = {
     "stated": {
         "net": "200.15",
         "vat": "38.82",
-        "gross": "238.97",
+        "gross": "239.07",
         "by_rate": {
             "23": {"net": "110.05", "vat": "25.31", "gross": "135.36"},
-            "19": {"net": "50.00", "vat": "9.50", "gross": "59.50"},
+            "19": {"net": "50.00", "vat": "9.50", "gross": "59.60"},
             "5": {"net": "40.10", "vat": "4.01", "gross": "44.11"},
         },
     },
@@ -163,8 +163,8 @@ BY_SUPPLIER = {
         "currencies": ["EUR"],
         "invoice_count": 1,
         "duplicates_excluded": 0,
-        "stated": {"net": "50.00", "vat": "9.50", "gross": "59.50"}
-        | {"by_rate": {"19": {"net": "50.00", "vat": "9.50", "gross": "59.50"}}},
+        "stated": {"net": "50.00", "vat": "9.50", "gross": "59.60"}
+        | {"by_rate": {"19": {"net": "50.00", "vat": "9.50", "gross": "59.60"}}},
         "recomputed": {"net": "50.00", "vat": "9.50", "gross": "59.50"}
         | {"by_rate": {"19": {"net": "50.00", "vat": "9.50", "gross": "59.50"}}},
         "vat_mismatches": [],
@@ -177,6 +177,8 @@ def test_fixture_has_what_the_tests_need(fixture_manifest):
     assert any(d.duplicate_of is not None for d in docs)
     assert any("wrong_vat" in d.exceptions for d in docs)
     assert len({d.supplier_id for d in docs}) >= 2 and len({d.vat_rate for d in docs}) >= 2
+    # inv-gama-01 prints a gross of 59.60 although 50.00 + 9.50 = 59.50; stated totals keep the printed gross
+    assert [d.id for d in docs if d.gross != d.net + d.vat] == ["inv-gama-01"]
 
 
 def test_invoice_totals_all_suppliers(fixture_manifest):

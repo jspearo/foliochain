@@ -87,13 +87,15 @@ class _Sums:
     def __init__(self) -> None:
         self.net = Decimal("0.00")
         self.vat = Decimal("0.00")
+        self.gross = Decimal("0.00")
 
-    def add(self, net: Decimal, vat: Decimal) -> None:
+    def add(self, net: Decimal, vat: Decimal, gross: Decimal) -> None:
         self.net += net
         self.vat += vat
+        self.gross += gross
 
     def to_json(self) -> dict[str, str]:
-        return {"net": _money(self.net), "vat": _money(self.vat), "gross": _money(self.net + self.vat)}
+        return {"net": _money(self.net), "vat": _money(self.vat), "gross": _money(self.gross)}
 
 
 def _percent(rate: Decimal) -> int:
@@ -126,10 +128,11 @@ def invoice_totals(manifest: Manifest, supplier: Any) -> dict[str, Any]:
     for doc in unique:
         rate = _percent(doc.vat_rate)
         vat = Decimal(calculate_vat(_money(doc.net), rate, NET_TO_GROSS)["vat"])
-        stated.add(doc.net, doc.vat)
-        recomputed.add(doc.net, vat)
-        stated_by_rate.setdefault(rate, _Sums()).add(doc.net, doc.vat)
-        recomputed_by_rate.setdefault(rate, _Sums()).add(doc.net, vat)
+        # Stated amounts are summed as printed, even a gross that is not net + VAT; recomputed gross is net + VAT.
+        stated.add(doc.net, doc.vat, doc.gross)
+        recomputed.add(doc.net, vat, doc.net + vat)
+        stated_by_rate.setdefault(rate, _Sums()).add(doc.net, doc.vat, doc.gross)
+        recomputed_by_rate.setdefault(rate, _Sums()).add(doc.net, vat, doc.net + vat)
         if vat != doc.vat:
             mismatches.append(doc.id)
     rates = sorted(stated_by_rate, reverse=True)
