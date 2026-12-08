@@ -19,6 +19,9 @@ $script:StackVolumeNames = @('postgres-data', 'langflow-data')
 $script:StackProjectLabel = 'com.docker.compose.project'
 $script:StackPasswordLength = 32
 $script:StackRepairHint = 'Run: pwsh task2/stack.ps1 repair'
+# A readiness probe gets the time left until the deadline of -ReadyTimeoutSeconds, but at least this long, so that
+# each probe can run once even close to the deadline.
+$script:StackProbeMinSeconds = 5
 
 # The password arrives on stdin and lives only in the memory of this one process inside the container.
 $script:StackLoginScript = 'IFS= read -r PGPASSWORD && export PGPASSWORD && exec psql -X -w -q -t -A -h 127.0.0.1 ' +
@@ -54,12 +57,15 @@ function Resolve-Docker {
 
 function Invoke-Docker {
     # Runs docker with stdin from -StdIn (or empty) and captured output, never printed. -Console lets the output go
-    # to the console instead (only for docker compose up/pull progress, which never contains a secret).
+    # to the console instead (only for docker compose up/pull progress, which never contains a secret). With
+    # -Deadline, a docker process still running at the deadline (but at least StackProbeMinSeconds after its start)
+    # is killed with its children, and the result has TimedOut and exit code -1.
     param(
         [Parameter(Mandatory)][hashtable]$Stack,
         [Parameter(Mandatory)][string[]]$Arguments,
         [AllowEmptyString()][string]$StdIn = '',
-        [switch]$Console
+        [switch]$Console,
+        [Nullable[datetime]]$Deadline
     )
     $startInfo = New-FoliochainStartInfo -Path $Stack.Docker -Arguments $Arguments -What "docker $($Arguments[0])"
     $startInfo.UseShellExecute = $false
@@ -85,6 +91,13 @@ function Invoke-Docker {
         catch [System.IO.IOException] {
             # docker exited before reading stdin (e.g. the container is not running); its exit code tells.
         }
+        if ($null -ne $Deadline) {
+            $limit = [math]::Max(($Deadline - [datetime]::UtcNow).TotalMilliseconds, $script:StackProbeMinSeconds * 1000)
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            while (-not $process.WaitForExit(200)) {
+                if ($clock.ElapsedMilliseconds -ge $limit) { return @{ ExitCode = -1; Output = ''; TimedOut = $true } }  # killed below
+            }
+        }
         Wait-FoliochainProcess -Process $process
         $output = if ($outputTask) { $outputTask.GetAwaiter().GetResult() } else { '' }
         if ($errorTask) { $null = $errorTask.GetAwaiter().GetResult() }
@@ -101,10 +114,11 @@ function Invoke-Compose {
         [Parameter(Mandatory)][hashtable]$Stack,
         [Parameter(Mandatory)][string[]]$Arguments,
         [AllowEmptyString()][string]$StdIn = '',
-        [switch]$Console
+        [switch]$Console,
+        [Nullable[datetime]]$Deadline
     )
     $all = @('compose', '-p', $Stack.Project, '-f', $Stack.ComposeFile) + $Arguments
-    Invoke-Docker -Stack $Stack -Arguments $all -StdIn $StdIn -Console:$Console
+    Invoke-Docker -Stack $Stack -Arguments $all -StdIn $StdIn -Console:$Console -Deadline $Deadline
 }
 
 function Assert-DockerEngine {
@@ -224,8 +238,12 @@ function Wait-StackCondition {
 }
 
 function Test-StackLogin {
-    param([Parameter(Mandatory)][hashtable]$Stack, [Parameter(Mandatory)][string]$Role, [Parameter(Mandatory)][string]$Password)
-    $result = Invoke-Compose -Stack $Stack -Arguments @('exec', '-T', 'postgres', 'sh', '-c', $script:StackLoginScript, 'sh', $Role) -StdIn "$Password`n"
+    param(
+        [Parameter(Mandatory)][hashtable]$Stack, [Parameter(Mandatory)][string]$Role, [Parameter(Mandatory)][string]$Password,
+        [Parameter(Mandatory)][datetime]$Deadline
+    )
+    $login = @('exec', '-T', 'postgres', 'sh', '-c', $script:StackLoginScript, 'sh', $Role)
+    $result = Invoke-Compose -Stack $Stack -Arguments $login -StdIn "$Password`n" -Deadline $Deadline
     $result.ExitCode -eq 0 -and $result.Output.Trim() -ceq $Role
 }
 
@@ -241,8 +259,11 @@ function Test-FoliochainHttp {
 
 function Get-StackPort {
     # The host address of a published port (docker compose port), e.g. 127.0.0.1:7860, or $null.
-    param([Parameter(Mandatory)][hashtable]$Stack, [Parameter(Mandatory)][string]$Service, [Parameter(Mandatory)][int]$Port)
-    $result = Invoke-Compose -Stack $Stack -Arguments @('port', $Service, "$Port")
+    param(
+        [Parameter(Mandatory)][hashtable]$Stack, [Parameter(Mandatory)][string]$Service, [Parameter(Mandatory)][int]$Port,
+        [Nullable[datetime]]$Deadline
+    )
+    $result = Invoke-Compose -Stack $Stack -Arguments @('port', $Service, "$Port") -Deadline $Deadline
     $address = ($result.Output -split '\r?\n' | Where-Object { $_ } | Select-Object -First 1)
     if ($result.ExitCode -ne 0 -or $address -cnotmatch '^127\.0\.0\.1:\d+$') { return $null }
     $address
@@ -264,7 +285,7 @@ function Invoke-StackUp {
     $timeout = "within $ReadyTimeoutSeconds s (the limit of -ReadyTimeoutSeconds)"
     # A fresh volume loads the seed on a server that listens only on its socket; TCP means the load is finished.
     $pgReady = Wait-StackCondition -Deadline $deadline -Test {
-        (Invoke-Compose -Stack $Stack -Arguments @('exec', '-T', 'postgres', 'pg_isready', '-q', '-h', '127.0.0.1', '-p', '5432')).ExitCode -eq 0
+        (Invoke-Compose -Stack $Stack -Arguments @('exec', '-T', 'postgres', 'pg_isready', '-q', '-h', '127.0.0.1', '-p', '5432') -Deadline $deadline).ExitCode -eq 0
     }
     if (-not $pgReady) {
         throw (New-FoliochainError "Postgres did not become ready $timeout. See: docker compose -p $($Stack.Project) logs postgres")
@@ -272,27 +293,27 @@ function Invoke-StackUp {
 
     $sql = (@($passwords.Keys | ForEach-Object { "ALTER ROLE $_ PASSWORD '$(ConvertTo-ScramVerifier -Password $passwords[$_])';" }) -join "`n") + "`n"
     $psql = @('exec', '-T', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-U', $script:StackAdminRole, '-d', $script:StackDatabase)
-    if ((Invoke-Compose -Stack $Stack -Arguments $psql -StdIn $sql).ExitCode -ne 0) {
-        throw (New-FoliochainError 'Setting the role passwords in Postgres failed.')
-    }
+    $set = Invoke-Compose -Stack $Stack -Arguments $psql -StdIn $sql -Deadline $deadline
+    if ($set['TimedOut']) { throw (New-FoliochainError "Setting the role passwords in Postgres did not finish $timeout.") }
+    if ($set.ExitCode -ne 0) { throw (New-FoliochainError 'Setting the role passwords in Postgres failed.') }
     $reader = $script:StackReaderRole
-    if (-not (Wait-StackCondition -Deadline $deadline -Test { Test-StackLogin -Stack $Stack -Role $reader -Password $passwords[$reader] })) {
+    if (-not (Wait-StackCondition -Deadline $deadline -Test { Test-StackLogin -Stack $Stack -Role $reader -Password $passwords[$reader] -Deadline $deadline })) {
         throw (New-FoliochainError "Postgres did not accept a login of $reader with its Bitwarden password $timeout.")
     }
-    if (-not (Test-StackLogin -Stack $Stack -Role $script:StackAdminRole -Password $passwords[$script:StackAdminRole])) {
+    if (-not (Test-StackLogin -Stack $Stack -Role $script:StackAdminRole -Password $passwords[$script:StackAdminRole] -Deadline $deadline)) {
         throw (New-FoliochainError "Postgres did not accept a login of $($script:StackAdminRole) with its Bitwarden password.")
     }
 
     $published = @{ LangFlow = $null }  # the test block runs in its own scope; a hashtable carries the result out
     $langflowReady = Wait-StackCondition -Deadline $deadline -Test {
-        if (-not $published.LangFlow) { $published.LangFlow = Get-StackPort -Stack $Stack -Service 'langflow' -Port 7860 }
+        if (-not $published.LangFlow) { $published.LangFlow = Get-StackPort -Stack $Stack -Service 'langflow' -Port 7860 -Deadline $deadline }
         $published.LangFlow -and (Test-FoliochainHttp -Uri "http://$($published.LangFlow)/health")
     }
     $langflow = $published.LangFlow
     if (-not $langflowReady) {
         throw (New-FoliochainError "LangFlow did not answer on its localhost port $timeout. See: docker compose -p $($Stack.Project) logs langflow")
     }
-    $postgres = Get-StackPort -Stack $Stack -Service 'postgres' -Port 5432
+    $postgres = Get-StackPort -Stack $Stack -Service 'postgres' -Port 5432 -Deadline $deadline
     if (-not $postgres) { throw (New-FoliochainError 'docker compose port did not report the Postgres port.') }
 
     Write-Host "foliochain task 2 is up (Compose project '$($Stack.Project)'):"

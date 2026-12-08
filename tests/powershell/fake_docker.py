@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sys
+import time
 
 LABEL = "label=com.docker.compose.project="
 
@@ -77,6 +78,8 @@ def compose(state, args, stdin):
 
     if sub == "exec":
         command = rest[3:]  # exec -T postgres <command...>
+        if command[0] == state.get("hang"):
+            time.sleep(600)  # a stalled probe: stack.ps1 has to kill it at its deadline
         if command[0] == "pg_isready":
             return (0, "") if state["pg_ready"] else (2, "")
         if command[0] == "psql":

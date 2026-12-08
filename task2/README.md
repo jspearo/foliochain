@@ -36,7 +36,9 @@ foliochain task 2 is up (Compose project 'foliochain'):
 ```
 
 `up` is also the plain `pwsh task2/stack.ps1`. It waits up to 300 seconds until Postgres accepts the read-only login
-with its Bitwarden password and LangFlow answers on its port (`-ReadyTimeoutSeconds` changes the limit).
+with its Bitwarden password and LangFlow answers on its port (`-ReadyTimeoutSeconds` changes the limit). Each
+check gets the time left until that limit (at least 5 seconds); a `docker exec` that hangs is stopped then, so `up`
+always ends.
 
 **Stop** (keeps the data):
 
@@ -116,7 +118,12 @@ it is for tests only.
 The read-only role is for the agents. Its sessions start read-only (`default_transaction_read_only = on`), but that
 is only a guard: its privileges alone keep it read-only. Even after `SET default_transaction_read_only = off` or
 `SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `CREATE TABLE`,
-`CREATE TEMP TABLE` and `CREATE SCHEMA` fail with SQLSTATE `42501`. It cannot connect to the other databases.
+`CREATE TEMP TABLE` and `CREATE SCHEMA` fail with SQLSTATE `42501`, and so does creating, writing, truncating or
+removing a large object (`lo_creat`, `lo_create`, `lo_from_bytea`, `lo_put`, `lowrite`, `lo_truncate`,
+`lo_truncate64`, `lo_unlink`), which would store data without any table or schema privilege. It cannot connect to
+the other databases. Like every Postgres role, it can still change its own password and its own session defaults
+(`ALTER ROLE foliochain_reader ...`); no privilege takes that away. The next `up` sets its password back to the
+Bitwarden one.
 
 ## Passwords: Bitwarden only, never plaintext at rest
 
@@ -254,10 +261,10 @@ FOLIOCHAIN_DOCKER_TESTS=1 uv run python -m pytest -q tests/test_task2_docker.py 
 
 The **DB check** starts only Postgres under its own Compose project (`foliochain-check-<random>`, throw-away volumes,
 a free port), with random passwords delivered as `stack.ps1` does and never printed. It waits for the seed (180 s,
-`--timeout`), checks every table's row count, both totals and VAT per rate with SQL aggregates, the missing
-suppliers, the read-only role, the password and SCRAM rules, and runs the plaintext scan. It removes its containers
-and volumes on success, failure and interruption, checks that the fixed-name `foliochain` project is unchanged, and
-exits non-zero naming what differs. The **integration test** runs `stack.ps1 up`, `stop`, `up`, `reset` with real
+`--timeout`; a probe that hangs is stopped at that limit, but not before 5 s), checks every table's row count, both
+totals and VAT per rate with SQL aggregates, the missing suppliers, the read-only role, the password and SCRAM
+rules, and runs the plaintext scan. It removes its containers and volumes on success, failure and interruption,
+checks that the fixed-name `foliochain` project is unchanged, and exits non-zero naming what differs. The **integration test** runs `stack.ps1 up`, `stop`, `up`, `reset` with real
 Docker and a fake `bw` under a unique project and free ports, runs the plaintext scan after `up` and after `stop`,
 and always removes what it created.
 

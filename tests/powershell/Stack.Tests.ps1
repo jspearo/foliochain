@@ -50,6 +50,7 @@ BeforeAll {
             [bool]$PgReady = $true,
             [string]$Login = 'ok',
             [string]$Psql = 'ok',
+            [string]$Hang = '',
             [string]$Stop = 'ok',
             [string]$Down = 'ok',
             [object[]]$Containers = @(),
@@ -66,7 +67,7 @@ BeforeAll {
             items = @($Items); stale_items = $StaleItems; list_output = $null; next_id = 0; calls = @(); delete = 'ok'
         } | ConvertTo-Json -Depth 10 | Set-Content -Path $BwState -Encoding utf8NoBOM
         [ordered]@{
-            engine = $Engine; compose = 'ok'; up = $Up; pg_ready = $PgReady; login = $Login; psql = $Psql
+            engine = $Engine; compose = 'ok'; up = $Up; pg_ready = $PgReady; login = $Login; psql = $Psql; hang = $Hang
             stop = $Stop; down = $Down; containers = @($Containers); volumes = @($Volumes); verifiers = @{}
             ports = @{ langflow = '127.0.0.1:7860'; postgres = '127.0.0.1:5432' }; calls = @()
         } | ConvertTo-Json -Depth 10 | Set-Content -Path $DockerState -Encoding utf8NoBOM
@@ -383,6 +384,23 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $r = Invoke-Stack @('up') -Timeout 1
             $r.ExitCode | Should -Be 1
             $r.Output | Should -Match 'Postgres did not become ready within 1 s'
+        }
+
+        It 'kills a <Probe> probe that hangs and stops at the deadline' -TestCases @(
+            @{ Probe = 'pg_isready'; Pattern = 'Postgres did not become ready within 1 s' }
+            @{ Probe = 'psql'; Pattern = 'Setting the role passwords in Postgres did not finish within 1 s' }
+            @{ Probe = 'sh'; Pattern = 'did not accept a login of foliochain_reader with its Bitwarden password within 1 s' }
+        ) {
+            New-Fakes -Hang $Probe
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            $r = Invoke-Stack @('up') -Timeout 1
+            $clock.Elapsed.TotalSeconds | Should -BeLessThan 30 -Because 'the hung probe is killed after at most 5 s'
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match $Pattern
+            $hung = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+                    try { $_.CommandLine -like "*$DockerState*" } catch { $false }
+                })
+            $hung | Should -BeNullOrEmpty -Because 'the timed-out docker process is killed'
         }
 
         It 'fails when Postgres does not accept the read-only login' {

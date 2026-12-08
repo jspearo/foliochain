@@ -8,6 +8,18 @@ REVOKE ALL ON DATABASE foliochain FROM PUBLIC;
 REVOKE ALL ON DATABASE postgres FROM PUBLIC;
 REVOKE ALL ON DATABASE template1 FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
+-- Large objects are stored data that needs no table or schema privilege: nobody but the admin may create, write,
+-- truncate or remove one in this database (lo_import is the admin's only already).
+REVOKE EXECUTE ON FUNCTION
+    pg_catalog.lo_creat(integer),
+    pg_catalog.lo_create(oid),
+    pg_catalog.lo_from_bytea(oid, bytea),
+    pg_catalog.lo_put(oid, bigint, bytea),
+    pg_catalog.lowrite(integer, bytea),
+    pg_catalog.lo_truncate(integer, integer),
+    pg_catalog.lo_truncate64(integer, bigint),
+    pg_catalog.lo_unlink(oid)
+FROM PUBLIC;
 
 -- Read-only role for the agents: its privileges alone keep it read-only, the read-only default is only a guard.
 CREATE ROLE foliochain_reader LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;

@@ -10,8 +10,8 @@ printed. It checks:
 - every table's row count against the loader's expected counts (from the manifest, not from the seed);
 - with SQL aggregates, both totals (duplicates excluded) and VAT per rate against the manifest, exactly;
 - the expected suppliers without a document against the manifest's ``missing``;
-- the read-only role: it can SELECT, starts read-only, and after turning read-only mode off every write or CREATE
-  still fails with SQLSTATE 42501;
+- the read-only role: it can SELECT, starts read-only, and after turning read-only mode off every write, CREATE
+  and large-object write still fails with SQLSTATE 42501;
 - every role needs its password over TCP, and every stored password is a SCRAM verifier;
 - the plaintext scan finds neither password anywhere in Docker;
 - the fixed-name project's containers and volumes are the same before and after the run.
@@ -45,6 +45,9 @@ DATABASE = "foliochain"
 ADMIN = "foliochain_admin"
 READER = "foliochain_reader"
 PROJECT_LABEL = "com.docker.compose.project"
+# A readiness probe gets the time left until the --timeout deadline, but at least this long, so that each probe can
+# run once even close to the deadline; a probe still running then is killed.
+PROBE_MIN_SECONDS = 5.0
 
 # The same command stack.ps1 uses: the password arrives on stdin and lives only in this process's memory.
 LOGIN_SCRIPT = (
@@ -65,6 +68,15 @@ FORBIDDEN = (
     "CREATE TABLE public.foliochain_probe (x integer)",
     "CREATE TEMP TABLE foliochain_probe (x integer)",
     "CREATE SCHEMA foliochain_probe",
+    # Large objects are stored data that needs no table or schema privilege.
+    "SELECT pg_catalog.lo_creat(-1)",
+    "SELECT pg_catalog.lo_create(0)",
+    "SELECT pg_catalog.lo_from_bytea(0, '\\x41'::bytea)",
+    "SELECT pg_catalog.lo_put(0, 0, '\\x41'::bytea)",
+    "SELECT pg_catalog.lowrite(0, '\\x41'::bytea)",
+    "SELECT pg_catalog.lo_truncate(0, 0)",
+    "SELECT pg_catalog.lo_truncate64(0, 0)",
+    "SELECT pg_catalog.lo_unlink(0)",
 )
 
 
@@ -109,20 +121,31 @@ class DbCheck:
 
     # --- Docker helpers ---------------------------------------------------------------------------------------
 
-    def compose(self, *args: str, stdin: bytes | None = None, check: bool = False) -> subprocess.CompletedProcess:
+    def compose(
+        self, *args: str, stdin: bytes | None = None, check: bool = False, timeout: float | None = None
+    ) -> subprocess.CompletedProcess:
+        """docker compose in the check's project; with ``timeout``, a process still running then is killed and the
+        result has exit code -1."""
         command = [self.docker, "compose", "-p", self.project, "-f", str(COMPOSE_FILE), *args]
-        result = subprocess.run(command, input=stdin if stdin is not None else b"", capture_output=True, env=self.env)
+        try:
+            result = subprocess.run(
+                command, input=stdin if stdin is not None else b"", capture_output=True, env=self.env, timeout=timeout
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(command, -1, b"", f"timed out after {timeout:.0f} s".encode())
         if check and result.returncode != 0:
             raise CheckFailed(f"docker compose {args[0]} failed (exit code {result.returncode})")
         return result
 
-    def exec(self, *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
-        return self.compose("exec", "-T", "postgres", *args, stdin=stdin)
+    def exec(self, *args: str, stdin: bytes | None = None, timeout: float | None = None) -> subprocess.CompletedProcess:
+        return self.compose("exec", "-T", "postgres", *args, stdin=stdin, timeout=timeout)
 
-    def psql(self, sql: str, user: str = ADMIN, database: str = DATABASE) -> subprocess.CompletedProcess:
+    def psql(
+        self, sql: str, user: str = ADMIN, database: str = DATABASE, timeout: float | None = None
+    ) -> subprocess.CompletedProcess:
         """psql over the container's Unix socket, script on stdin, tab-separated unaligned output."""
         args = ["psql", "-X", "-q", "-t", "-A", "-F", "\t", "-U", user, "-d", database]
-        return self.exec(*args, stdin=sql.encode("utf-8"))
+        return self.exec(*args, stdin=sql.encode("utf-8"), timeout=timeout)
 
     def query(self, sql: str, what: str) -> list[list[str]]:
         result = self.psql("\\set ON_ERROR_STOP on\n" + sql)
@@ -130,9 +153,10 @@ class DbCheck:
             raise CheckFailed(f"query for {what} failed: {result.stderr.decode(errors='replace').strip()}")
         return [line.split("\t") for line in result.stdout.decode().splitlines() if line]
 
-    def login(self, role: str, password: str) -> bool:
+    def login(self, role: str, password: str, timeout: float | None = None) -> bool:
         """A TCP login with a password inside the container (the same pg_hba rule as a login from the host)."""
-        result = self.exec("sh", "-c", LOGIN_SCRIPT, "sh", role, stdin=(password + "\n").encode("ascii"))
+        stdin = (password + "\n").encode("ascii")
+        result = self.exec("sh", "-c", LOGIN_SCRIPT, "sh", role, stdin=stdin, timeout=timeout)
         return result.returncode == 0 and result.stdout.decode().strip() == role
 
     # --- steps --------------------------------------------------------------------------------------------------
@@ -151,18 +175,24 @@ class DbCheck:
             sys.stdout.write(result.stderr.decode(errors="replace"))
             raise CheckFailed(f"docker compose up failed (exit code {result.returncode})")
         deadline = time.monotonic() + self.timeout
+
+        def left() -> float:
+            return max(deadline - time.monotonic(), PROBE_MIN_SECONDS)
+
         # The init scripts run against a server that listens only on the socket; TCP means the seed is loaded.
-        while self.exec("pg_isready", "-q", "-h", "127.0.0.1", "-p", "5432").returncode != 0:
+        while self.exec("pg_isready", "-q", "-h", "127.0.0.1", "-p", "5432", timeout=left()).returncode != 0:
             if time.monotonic() > deadline:
-                logs = self.compose("logs", "--no-color", "postgres").stdout.decode(errors="replace")
+                logs = self.compose("logs", "--no-color", "postgres", timeout=30).stdout.decode(errors="replace")
                 sys.stdout.write(logs[-4000:])
                 raise CheckFailed(f"Postgres did not finish loading the seed within {self.timeout:.0f} s")
             time.sleep(1)
         self.ok("Postgres loaded the schema, the roles and the seed")
 
-        if self.psql("\\set ON_ERROR_STOP on\n" + alter_role_sql(self.passwords)).returncode != 0:
-            raise CheckFailed("setting the role passwords failed")
-        while not self.login(READER, self.passwords[READER]):
+        result = self.psql("\\set ON_ERROR_STOP on\n" + alter_role_sql(self.passwords), timeout=left())
+        if result.returncode != 0:
+            # psql's error could quote the SQL with the verifiers; only the timeout is named.
+            raise CheckFailed("setting the role passwords " + ("timed out" if result.returncode == -1 else "failed"))
+        while not self.login(READER, self.passwords[READER], timeout=left()):
             if time.monotonic() > deadline:
                 raise CheckFailed(f"the read-only role could not log in with its password within {self.timeout:.0f} s")
             time.sleep(1)
@@ -251,8 +281,8 @@ class DbCheck:
                 if shown != ["off"] or [error.split()[-1] for error in errors] != ["42501"]:
                     self.fail(f"read-only role after '{turn_off}': '{statement}' did not fail with 42501 ({errors})")
         self.ok(
-            f"read-only role: {len(FORBIDDEN)} writes and CREATEs fail with 42501 after either way of "
-            "turning read-only mode off"
+            f"read-only role: {len(FORBIDDEN)} writes, CREATEs and large-object writes fail with 42501 after "
+            "either way of turning read-only mode off"
         )
 
         other = self.psql("SELECT 1;", user=READER, database="postgres")
