@@ -241,7 +241,7 @@ def test_missing_suppliers_from_the_rows_equal_the_manifest(demo, parsed):
         "back\\slash",
         "semi; DROP TABLE documents; --",
         'double "quotes"',
-        "Žilina €",
+        "\u017dilina \u20ac",  # Z with caron and the euro sign, escaped (no diacritics in the repo)
         "line\nbreak",
         "$$x$$",
     ],

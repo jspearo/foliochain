@@ -25,7 +25,7 @@ def test_fresh_salt_each_time():
     assert re.fullmatch(r"SCRAM-SHA-256\$4096:[A-Za-z0-9+/=]{24}\$[A-Za-z0-9+/=]{44}:[A-Za-z0-9+/=]{44}", one)
 
 
-@pytest.mark.parametrize("password", ["", "tab\there", "new\nline", "Žilina"])
+@pytest.mark.parametrize("password", ["", "tab\there", "new\nline", "\u017dilina"])
 def test_rejects_passwords_outside_printable_ascii(password):
     with pytest.raises(ValueError):
         check_password(password)
