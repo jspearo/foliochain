@@ -69,7 +69,8 @@ Reset: every container and volume of Compose project 'foliochain' is removed; th
 Running it again says `Nothing to reset: Compose project 'foliochain' has no container and no volume.`
 
 **Repair the Bitwarden items** (only when `up` stops with `Run: pwsh task2/stack.ps1 repair`, i.e. on duplicate items,
-an item without a password, or a password with characters other than printable ASCII; needs no Docker):
+an item that is not a Login item, an item without a password, or a password with characters other than printable
+ASCII; needs no Docker):
 
 ```powershell
 pwsh task2/stack.ps1 repair
@@ -79,13 +80,16 @@ With duplicates it lists them (id and last change only, never contents) and asks
 On success you see, for example:
 
 ```text
-Repaired Bitwarden item 'foliochain/task2-postgres-admin': 1 duplicate item(s) moved to the Bitwarden trash.
+Repaired Bitwarden item 'foliochain/task2-postgres-admin': 1 item(s) moved to the Bitwarden trash.
 Bitwarden item 'foliochain/task2-postgres-reader' is fine; nothing to repair.
 Run pwsh task2/stack.ps1 up: it sets the database roles to the Bitwarden passwords.
 ```
 
-An item without a usable password gets a new random password (read back and checked); duplicates go to the trash
-only after the kept item holds a usable password. Healthy items are never written, so running it again says
+An item without a usable password gets a new random password (read back and checked). An item that is not a Login
+item (e.g. a secure note) is replaced by a new Login item with the same name, a new random password (read back and
+checked) and the old item's notes, custom fields, folder and collections; the old item goes to the Bitwarden trash,
+where it stays restorable with everything else it held. Duplicates and replaced items go to the trash only after the
+kept item holds a usable password, and `repair` then checks that exactly that Login item is left. Healthy items are never written, so running it again says
 `Nothing to repair; pwsh task2/stack.ps1 up can use the Bitwarden items as they are.`
 
 `stop` and `reset` never use Bitwarden; `repair` never uses Docker. Every action checks its own result and ends with
@@ -119,8 +123,8 @@ is only a guard: its privileges alone keep it read-only. Even after `SET default
 `up` runs `bw sync` first and decides everything from the synced vault. For each item: exactly one item → its
 password is reused (never overwritten); no item → a random 32-character password is generated, stored in a new item
 (item JSON over stdin), read back and checked before Docker is touched; anything doubtful (duplicate items, an item
-without a password, a failed lookup or sync) → the script stops and creates or replaces nothing; for duplicates and
-unusable passwords it names `pwsh task2/stack.ps1 repair` (see above), never a manual vault edit. The Bitwarden
+that is not a Login item, an item without a password, a failed lookup or sync) → the script stops and creates or
+replaces nothing; for duplicates, items that are not Login items and unusable passwords it names `pwsh task2/stack.ps1 repair` (see above), never a manual vault edit. The Bitwarden
 session stays in the script's memory and reaches `bw` only through its environment.
 
 Docker keeps a container's `environment` in plaintext in its configuration (`docker inspect`), even after it stops,

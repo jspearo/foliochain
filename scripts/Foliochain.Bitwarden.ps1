@@ -301,11 +301,14 @@ function ConvertTo-BwPayload {
 function Save-KeyItem {
     # Stores $Key in the password field of $Existing (a Login item from bw list items) or, without it, of a new Login
     # item named $ItemName, then reads the item back and compares. Returns @{ Id; Action = 'created' | 'updated' }.
+    # A new item takes the fields every item type shares (notes, custom fields, folder, organization, collections,
+    # favorite, reprompt) from -CarryOver, e.g. an item of another type that it replaces.
     param(
         [Parameter(Mandatory)][hashtable]$Bw,
         [Parameter(Mandatory)][string]$ItemName,
         [Parameter(Mandatory)][string]$Key,
-        [System.Collections.IDictionary]$Existing
+        [System.Collections.IDictionary]$Existing,
+        [System.Collections.IDictionary]$CarryOver
     )
     Assert-FoliochainItemName $ItemName
     if ($Existing) {
@@ -327,6 +330,11 @@ function Save-KeyItem {
             organizationId = $null
             collectionIds = $null
             folderId = $null
+        }
+        if ($CarryOver) {
+            foreach ($field in 'notes', 'favorite', 'fields', 'reprompt', 'organizationId', 'collectionIds', 'folderId') {
+                if ($CarryOver.Contains($field) -and $null -ne $CarryOver[$field]) { $newItem[$field] = $CarryOver[$field] }
+            }
         }
         $created = Invoke-BwChecked -Bw $Bw -Arguments @('create', 'item') -StdIn (ConvertTo-BwPayload $newItem) -What 'create the item'
         $createdItem = ConvertFrom-BwJson -Text $created -What 'bw create item'

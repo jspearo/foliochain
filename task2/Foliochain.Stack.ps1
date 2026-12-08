@@ -188,7 +188,9 @@ function Get-StackPasswords {
                     $script:StackRepairHint))
         }
         if ($items.Count -eq 0) { $passwords[$role] = $null; continue }
-        Assert-LoginItem -Item $items[0] -ItemName $name
+        if ($items[0]['type'] -ne $script:BwLoginItemType) {
+            throw (New-FoliochainError "Bitwarden item '$name' is not a Login item; nothing was changed. $($script:StackRepairHint)")
+        }
         $password = Get-ItemPassword -Item $items[0] -What 'bw list items'
         if (-not $password) {
             throw (New-FoliochainError "Bitwarden item '$name' has no password; nothing was changed. $($script:StackRepairHint)")
@@ -350,8 +352,11 @@ function Invoke-StackReset {
 function Invoke-StackRepair {
     # Brings every item into a state that up accepts, without any manual vault edit and without Docker. Duplicates:
     # Jano picks the item to keep (the only decision left to a person); the others go to the Bitwarden trash, and only
-    # after the kept item holds a usable password. An item without a usable password gets a new random one, which the
-    # next up sets on the role. A healthy item is never written, so a second run changes nothing.
+    # after the kept item holds a usable password. An item that is not a Login item is replaced by a new Login item
+    # with the same name, its shared fields (notes, custom fields, folder, collections) and a new random password; the
+    # old item goes to the trash, where Bitwarden keeps it restorable. An item without a usable password gets a new
+    # random one. The next up sets the roles to the new passwords. A healthy item is never written, so a second run
+    # changes nothing.
     $bw = Initialize-Bitwarden
     $null = Invoke-BwChecked -Bw $bw -Arguments @('sync') -What 'sync the vault; nothing was changed'
     $changed = $false
@@ -363,22 +368,28 @@ function Invoke-StackRepair {
             continue
         }
         $keep = if ($items.Count -gt 1) { Select-ItemToKeep -Items $items -ItemName $name } else { $items[0] }
-        Assert-LoginItem -Item $keep -ItemName $name
         $fixed = @()
-        if (-not (Test-StackPassword (Get-ItemPassword -Item $keep -What 'bw list items'))) {
+        if ($keep['type'] -ne $script:BwLoginItemType) {
+            $saved = Save-KeyItem -Bw $bw -ItemName $name -Key (New-StackPassword) -CarryOver $keep
+            $keep = @{ id = $saved.Id }
+            $fixed += ('it was not a Login item; a new Login item with its notes, custom fields, folder and collections ' +
+                'and a new random password (read back and matches) replaces it')
+        }
+        elseif (-not (Test-StackPassword (Get-ItemPassword -Item $keep -What 'bw list items'))) {
             $null = Save-KeyItem -Bw $bw -ItemName $name -Key (New-StackPassword) -Existing $keep
             $fixed += 'it had no usable password and now has a new random one (read back and matches)'
         }
-        $duplicates = @($items | Where-Object { $_['id'] -cne $keep['id'] })
-        foreach ($duplicate in $duplicates) {
-            $null = Invoke-BwChecked -Bw $bw -Arguments @('delete', 'item', $duplicate['id']) -What 'move a duplicate item to the trash'
+        # Everything but the kept item, including an item that a new Login item replaced.
+        $trash = @($items | Where-Object { $_['id'] -cne $keep['id'] })
+        foreach ($item in $trash) {
+            $null = Invoke-BwChecked -Bw $bw -Arguments @('delete', 'item', $item['id']) -What 'move an item to the trash'
         }
-        if ($duplicates.Count -gt 0) {
+        if ($trash.Count -gt 0) {
             $left = Find-KeyItems -Bw $bw -ItemName $name
-            if ($left.Count -ne 1 -or $left[0]['id'] -cne $keep['id']) {
+            if ($left.Count -ne 1 -or $left[0]['id'] -cne $keep['id'] -or $left[0]['type'] -ne $script:BwLoginItemType) {
                 throw (New-FoliochainError "Bitwarden still has $($left.Count) items named '$name' after the cleanup. $($script:StackRepairHint)")
             }
-            $fixed += "$($duplicates.Count) duplicate item(s) moved to the Bitwarden trash"
+            $fixed += "$($trash.Count) item(s) moved to the Bitwarden trash"
         }
         if ($fixed.Count -eq 0) {
             Write-Host "Bitwarden item '$name' is fine; nothing to repair."

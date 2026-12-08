@@ -308,7 +308,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             }
             @{ Case = 'a failed lookup'; Pattern = 'bw failed to list items'; Fakes = @{ Fail = @('list items'); Items = @() } }
             @{ Case = 'a locked vault that does not unlock'; Pattern = 'unlock failed'; Fakes = @{ Status = 'locked'; Unlock = 'fail'; Items = @() } }
-            @{ Case = 'an item that is not a Login item'; Pattern = 'is not a Login item'; Fakes = @{ Items = @(
+            @{ Case = 'an item that is not a Login item'; Pattern = 'is not a Login item; nothing was changed\. Run: pwsh task2/stack.ps1 repair'; Fakes = @{ Items = @(
                         @{ id = 'item-a'; type = 2; name = 'foliochain/task2-postgres-admin'; login = @{ password = 'x' } }) }
             }
             @{ Case = 'a password that is not printable ASCII'; Pattern = 'printable ASCII; nothing was changed\. Run: pwsh task2/stack.ps1 repair'; Fakes = @{ Items = @(
@@ -523,7 +523,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $r.ExitCode | Should -Be 0
             $r.Output | Should -Match "Bitwarden has 2 items named '$([regex]::Escape($AdminItem))'"
             $r.Output | Should -Match '\[1\] id item-a, last changed unknown, Login item'
-            $r.Output | Should -Match "Repaired Bitwarden item '$([regex]::Escape($AdminItem))': 1 duplicate item\(s\) moved to the Bitwarden trash"
+            $r.Output | Should -Match "Repaired Bitwarden item '$([regex]::Escape($AdminItem))': 1 item\(s\) moved to the Bitwarden trash"
             $r.Output | Should -Match "Bitwarden item '$([regex]::Escape($ReaderItem))' is fine"
             $r.Output | Should -Match 'Run pwsh task2/stack.ps1 up'
             Should -Invoke Read-ItemChoice -Times 1 -Exactly -ParameterFilter { $Count -eq 2 }
@@ -561,6 +561,95 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $up = Invoke-Stack @('up')
             $up.ExitCode | Should -Be 0
             Test-Scram (Get-State $DockerState).verifiers['foliochain_reader'] $new | Should -BeTrue
+        }
+
+        It 'replaces an item that is not a Login item, keeps its shared fields, and up then uses the new password' {
+            $note = @{ id = 'item-n'; type = 2; name = $AdminItem; notes = 'fictional note'; favorite = $true
+                folderId = 'folder-1'; reprompt = 0; secureNote = @{ type = 0 }
+                fields = @(@{ name = 'fictional-field'; value = 'fictional-value'; type = 0 }) }
+            New-Fakes -Items @($note, (New-LoginItem $ReaderItem $ReaderPassword -Id 'item-r'))
+            $r = Invoke-Stack @('repair')
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match ("Repaired Bitwarden item '$([regex]::Escape($AdminItem))': it was not a Login item; " +
+                'a new Login item .* replaces it; 1 item\(s\) moved to the Bitwarden trash')
+            @(Get-BwCommands | Where-Object { $_ -like 'create*' -or $_ -like 'edit*' -or $_ -like 'delete*' }) |
+                Should -Be @('create item', 'delete item item-n')
+            Get-DockerCalls | Should -HaveCount 0
+            $state = Get-State $BwState
+            $state.trash.id | Should -Be 'item-n'
+            $admin = @($state.items | Where-Object { $_.name -eq $AdminItem })
+            $admin | Should -HaveCount 1
+            $admin[0].type | Should -Be 1
+            $admin[0].id | Should -Not -Be 'item-n'
+            $admin[0].login.password | Should -MatchExactly '^[A-Za-z0-9]{32}$'
+            $admin[0].notes | Should -Be 'fictional note'
+            $admin[0].favorite | Should -BeTrue
+            $admin[0].folderId | Should -Be 'folder-1'
+            $admin[0].fields[0].name | Should -Be 'fictional-field'
+            $admin[0].fields[0].value | Should -Be 'fictional-value'
+            $admin[0].Contains('secureNote') | Should -BeFalse
+            Assert-NoLeak
+
+            $state.calls = @()
+            $state | ConvertTo-Json -Depth 10 | Set-Content -Path $BwState -Encoding utf8NoBOM
+            $again = Invoke-Stack @('repair')
+            $again.ExitCode | Should -Be 0
+            $again.Output | Should -Match 'Nothing to repair'
+            @(Get-BwCommands | Where-Object { $_ -like 'create*' -or $_ -like 'edit*' -or $_ -like 'delete*' }) | Should -HaveCount 0
+            Assert-NoLeak
+
+            $up = Invoke-Stack @('up')
+            $up.ExitCode | Should -Be 0
+            Get-BwCommands | Should -Not -Contain 'create item'
+            Test-Scram (Get-State $DockerState).verifiers['foliochain_admin'] $admin[0].login.password | Should -BeTrue
+        }
+
+        It 'replaces a chosen duplicate that is not a Login item and trashes every other item of that name' {
+            New-Fakes -Items @(
+                (New-LoginItem $AdminItem $OldPassword -Id 'item-a'),
+                @{ id = 'item-n'; type = 2; name = $AdminItem; notes = 'fictional note'; secureNote = @{ type = 0 } },
+                (New-LoginItem $ReaderItem $ReaderPassword -Id 'item-r'))
+            Mock Read-ItemChoice { '2' }
+            $r = Invoke-Stack @('repair')
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match '\[2\] id item-n, last changed unknown, not a Login item'
+            $r.Output | Should -Match 'it was not a Login item; .* replaces it; 2 item\(s\) moved to the Bitwarden trash'
+            $state = Get-State $BwState
+            @($state.trash.id | Sort-Object) | Should -Be @('item-a', 'item-n')
+            $admin = @($state.items | Where-Object { $_.name -eq $AdminItem })
+            $admin | Should -HaveCount 1
+            $admin[0].type | Should -Be 1
+            $admin[0].notes | Should -Be 'fictional note'
+            $admin[0].login.password | Should -MatchExactly '^[A-Za-z0-9]{32}$'
+        }
+
+        It 'keeps the item that is not a Login item when the new Login item does not read back' {
+            New-Fakes -Readback 'mismatch' -Items @(@{ id = 'item-n'; type = 2; name = $AdminItem; notes = 'fictional note' })
+            $r = Invoke-Stack @('repair')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'does not match'
+            @(Get-BwCommands | Where-Object { $_ -like 'delete*' }) | Should -HaveCount 0
+            (Get-State $BwState).items.id | Should -Contain 'item-n'
+        }
+
+        It 'finishes replacing an item that is not a Login item on a re-run after the trash step failed' {
+            New-Fakes -Fail @('delete item') -Items @(@{ id = 'item-n'; type = 2; name = $AdminItem; notes = 'fictional note' })
+            $first = Invoke-Stack @('repair')
+            $first.ExitCode | Should -Be 1
+            $first.Output | Should -Match 'bw failed to move an item to the trash'
+            $created = @((Get-State $BwState).items | Where-Object { $_.type -eq 1 -and $_.name -eq $AdminItem })
+            $created | Should -HaveCount 1
+
+            $state = Get-State $BwState; $state.fail = @()
+            $state | ConvertTo-Json -Depth 10 | Set-Content -Path $BwState -Encoding utf8NoBOM
+            Mock Read-ItemChoice { '2' }  # [1] the old item, [2] the new Login item
+            $second = Invoke-Stack @('repair')
+            $second.ExitCode | Should -Be 0
+            $second.Output | Should -Match "Repaired Bitwarden item '$([regex]::Escape($AdminItem))': 1 item\(s\) moved"
+            $left = @((Get-State $BwState).items | Where-Object { $_.name -eq $AdminItem })
+            $left | Should -HaveCount 1
+            $left[0].id | Should -Be $created[0].id
+            $left[0].login.password | Should -Be $created[0].login.password
         }
 
         It 'changes nothing on healthy or missing items, and a second run after a repair changes nothing' {
@@ -603,7 +692,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             Mock Read-ItemChoice { '1' }
             $first = Invoke-Stack @('repair')
             $first.ExitCode | Should -Be 1
-            $first.Output | Should -Match 'bw failed to move a duplicate item to the trash'
+            $first.Output | Should -Match 'bw failed to move an item to the trash'
             $kept = ((Get-State $BwState).items | Where-Object { $_.id -eq 'item-a' }).login.password
             $kept | Should -MatchExactly '^[A-Za-z0-9]{32}$'
 
@@ -611,7 +700,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $state | ConvertTo-Json -Depth 10 | Set-Content -Path $BwState -Encoding utf8NoBOM
             $second = Invoke-Stack @('repair')
             $second.ExitCode | Should -Be 0
-            $second.Output | Should -Match "Repaired Bitwarden item '$([regex]::Escape($AdminItem))': 1 duplicate item\(s\) moved"
+            $second.Output | Should -Match "Repaired Bitwarden item '$([regex]::Escape($AdminItem))': 1 item\(s\) moved"
             ((Get-State $BwState).items | Where-Object { $_.name -eq $AdminItem }).login.password | Should -Be $kept
         }
 

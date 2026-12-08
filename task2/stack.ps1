@@ -8,8 +8,9 @@ up (the default) takes the database passwords from Bitwarden (creating the items
 run), starts the stack with docker compose, sets the role passwords and waits until Postgres accepts the read-only
 login and LangFlow answers, then prints the URLs. stop stops the containers and keeps the data; reset removes the
 containers and volumes so that the next up loads the demo month again. stop and reset need no Bitwarden.
-repair fixes the Bitwarden items that make up stop (duplicates, an item without a usable password) and needs no
-Docker; it asks only which duplicate to keep, and changes nothing when the items are fine.
+repair fixes the Bitwarden items that make up stop (duplicates, an item that is not a Login item, an item without
+a usable password) and needs no Docker; it asks only which duplicate to keep, and changes nothing when the items are
+fine.
 
 Needs PowerShell 7 and Docker Desktop (not for repair); up and repair also need the Bitwarden CLI (bw), logged in once with bw login.
 Passwords never appear in a process argument, the output or a file. See task2/README.md.
