@@ -36,7 +36,7 @@ def unlocked(state, session):
 
 
 def run(state, args, stdin, session):
-    command = " ".join(args[:2]) if args[:1] in (["list"], ["get"], ["create"], ["edit"]) else args[0]
+    command = " ".join(args[:2]) if args[:1] in (["list"], ["get"], ["create"], ["edit"], ["delete"]) else args[0]
     if command in state["fail"]:
         sys.stderr.write("fake bw: failure requested\n")
         return 1, ""
@@ -90,6 +90,16 @@ def run(state, args, stdin, session):
                 if state["readback"] == "mismatch":
                     item = {**item, "login": {**item["login"], "password": "fictional-other-value"}}
                 return 0, json.dumps(item)
+        return 1, ""
+
+    if command == "delete item":
+        # bw moves the item to the trash; trashed items are not listed. delete="ignored" simulates a delete that
+        # reports success but leaves the item in place.
+        for index, item in enumerate(state["items"]):
+            if item["id"] == args[2]:
+                if state.get("delete") != "ignored":
+                    state["trash"] = [*state.get("trash", []), state["items"].pop(index)]
+                return 0, ""
         return 1, ""
 
     sys.stderr.write(f"fake bw: unsupported command {args!r}\n")

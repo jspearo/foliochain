@@ -14,7 +14,9 @@ The work is tracked in the issues of this repo; implementation runs through the 
 
 Live runs call the Claude API, and **every live run costs API credit**; tests and CI never call it. The API key
 lives in Bitwarden and only the launched command gets it: it is never in a file or in the repo. You need
-PowerShell 7 (`pwsh`) and the [Bitwarden CLI](https://bitwarden.com/help/cli/) (`bw`).
+PowerShell 7 (`pwsh`) and the [Bitwarden CLI](https://bitwarden.com/help/cli/) (`bw`). The standalone `bw.exe` is
+preferred; npm's `bw.cmd` also works, and the scripts then refuse an item name with characters that `cmd.exe` would
+interpret (anything other than letters, digits, spaces and `_ . , : / \ @ + = ~ -`).
 
 1. **Once:** log in to the Bitwarden CLI with `bw login`. This is the only manual Bitwarden step; when the vault is
    locked, the scripts run `bw unlock` and `bw` asks for the master password itself.
@@ -30,6 +32,10 @@ PowerShell 7 (`pwsh`) and the [Bitwarden CLI](https://bitwarden.com/help/cli/) (
    ```text
    Bitwarden item 'foliochain/ANTHROPIC_API_KEY' created; the key was read back and matches.
    ```
+
+   If Bitwarden has more than one item with that name, both scripts stop without changing anything and point to
+   `pwsh scripts/Set-AnthropicKey.ps1 -RemoveDuplicates`. That run lists the items (id and last change only), asks
+   which one to keep, stores the key in it, moves the others to the Bitwarden trash and checks that one is left.
 
 3. **Run** a command through the launcher. It puts `ANTHROPIC_API_KEY` into the environment of that command only
    and exits with its exit code:

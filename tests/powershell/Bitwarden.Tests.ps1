@@ -21,6 +21,7 @@ BeforeAll {
     # the same file, and Pester's mock takes precedence over their copy.
     . (Join-Path $Root 'scripts/Foliochain.Bitwarden.ps1')
     function Read-HiddenKey { }
+    function Read-ItemChoice { param([int]$Count) }
 
     function Get-EnvSnapshot {
         $variables = [System.Environment]::GetEnvironmentVariables()
@@ -29,7 +30,41 @@ BeforeAll {
 
     function New-LoginItem {
         param([string]$Name = $ItemName, $Password = $FakeKey, [string]$Id = 'item-existing', [int]$Type = 1)
-        @{ id = $Id; type = $Type; name = $Name; login = @{ username = $null; password = $Password; uris = @() } }
+        @{
+            id = $Id; type = $Type; name = $Name; revisionDate = '2026-11-01T10:00:00.000Z'
+            login = @{ username = $null; password = $Password; uris = @() }
+        }
+    }
+
+    function New-FakeShim {
+        # A batch-file shim <Name>.cmd in $Dir that runs the Python script with the given leading arguments, like
+        # the bw.cmd npm installs. On Linux it is an executable sh script with that name, which the cmd.exe emulation
+        # below runs directly.
+        param([string]$Dir, [string]$Name, [string[]]$Target)
+        $path = Join-Path $Dir "$Name.cmd"
+        if ($IsWindows) {
+            $quoted = (@($Python) + $Target | ForEach-Object { "`"$_`"" }) -join ' '
+            Set-Content -Path $path -Value "@$quoted %*" -Encoding ascii
+        }
+        else {
+            $quoted = (@($Python) + $Target | ForEach-Object { "'$_'" }) -join ' '
+            Set-Content -Path $path -Value "#!/bin/sh`nexec $quoted `"`$@`"" -Encoding ascii -NoNewline
+            # Not chmod: PATH may already hold only the fake bw.
+            [System.IO.File]::SetUnixFileMode($path, [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+        }
+        $path
+    }
+
+    function ConvertFrom-CmdLine {
+        # Splits the cmd.exe /d /v:off /s /c ""<path>" "<arg>" ..." line New-FoliochainStartInfo builds into what
+        # cmd.exe runs. It accepts only that exact form, so a change in the quoting fails the tests.
+        param([string]$CommandLine)
+        $prefix = '/d /v:off /s /c "'
+        $CommandLine | Should -BeLike "$prefix*`""
+        $inner = $CommandLine.Substring($prefix.Length, $CommandLine.Length - $prefix.Length - 1)
+        $tokens = @([regex]::Matches($inner, '"([^"%]*)"') | ForEach-Object { $_.Groups[1].Value })
+        (($tokens | ForEach-Object { "`"$_`"" }) -join ' ') | Should -BeExactly $inner
+        , $tokens
     }
 
     function New-FakeBw {
@@ -41,7 +76,9 @@ BeforeAll {
             [string]$Readback = 'match',
             [object[]]$Items = @(),
             [string]$ListOutput = $null,
-            [switch]$Missing
+            [string]$Delete = 'ok',
+            [switch]$Missing,
+            [switch]$Shim
         )
         $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('n'))
         $null = New-Item -ItemType Directory -Path $dir
@@ -49,9 +86,15 @@ BeforeAll {
         $state = [ordered]@{
             status = $Status; unlock = $Unlock; session = $FakeSession; fail = @($Fail); readback = $Readback
             items = @($Items); list_output = $(if ($PSBoundParameters.ContainsKey('ListOutput')) { $ListOutput }); next_id = 0; calls = @()
+            delete = $Delete
         }
         $state | ConvertTo-Json -Depth 10 | Set-Content -Path $StatePath -Encoding utf8NoBOM
-        if (-not $Missing) {
+        $script:ShimPath = $null
+        if ($Shim) {
+            # Only bw.cmd: on Windows it is what PATH lookup finds; on Linux the test mocks the lookup to return it.
+            $script:ShimPath = New-FakeShim -Dir $dir -Name 'bw' -Target @($FakeBw, $StatePath)
+        }
+        elseif (-not $Missing) {
             if ($IsWindows) {
                 Set-Content -Path (Join-Path $dir 'bw.cmd') -Value "@`"$Python`" `"$FakeBw`" `"$StatePath`" %*" -Encoding ascii
             }
@@ -66,6 +109,12 @@ BeforeAll {
 
     function Get-BwState { Get-Content -Raw -Path $StatePath | ConvertFrom-Json -AsHashtable }
     function Get-BwCalls { @((Get-BwState).calls | ForEach-Object { $_.args -join ' ' }) }
+    function Set-BwState {
+        param([hashtable]$Changes)
+        $state = Get-BwState
+        foreach ($name in $Changes.Keys) { $state[$name] = $Changes[$name] }
+        $state | ConvertTo-Json -Depth 10 | Set-Content -Path $StatePath -Encoding utf8NoBOM
+    }
 
     function Invoke-Script {
         # Runs a script in this session (as Jano would with & or pwsh -File) and checks, through the process-start
@@ -87,7 +136,7 @@ BeforeAll {
         param($Result, [string[]]$Secrets = @($FakeKey, $FakeSession, $CallerSession))
         $Result.EnvUnchangedAfter | Should -BeTrue -Because 'the calling session environment must not change'
         $EnvChangedDuringRun | Should -Be 0 -Because 'the environment must not change while bw or the child runs'
-        $argumentText = ($Started | ForEach-Object { "$($_.FileName) $($_.Arguments -join ' ')" }) -join "`n"
+        $argumentText = ($Started | ForEach-Object { "$($_.FileName) $($_.Arguments -join ' ') $($_.CommandLine)" }) -join "`n"
         if (Test-Path $StatePath) { $argumentText += "`n" + ((Get-BwCalls) -join "`n") }
         foreach ($secret in $Secrets) {
             $argumentText | Should -Not -BeLike "*$secret*" -Because 'secrets never go into process arguments'
@@ -112,6 +161,7 @@ Describe 'Bitwarden scripts' {
             $Started.Add([pscustomobject]@{
                     FileName = $StartInfo.FileName
                     Arguments = @($StartInfo.ArgumentList)
+                    CommandLine = $StartInfo.Arguments
                     Session = $StartInfo.Environment['BW_SESSION']
                     Key = $StartInfo.Environment['ANTHROPIC_API_KEY']
                 })
@@ -121,6 +171,36 @@ Describe 'Bitwarden scripts' {
             $process
         }
         Mock Read-HiddenKey { $FakeKey }
+        Mock Read-ItemChoice { throw 'unexpected selection prompt' }
+
+        if (-not $IsWindows) {
+            # Linux has no cmd.exe: run what the cmd.exe line names, with the start info's environment, stdin and
+            # output redirection, so the batch-file path is checked end to end apart from cmd.exe itself.
+            Mock Start-FoliochainProcess {
+                $Started.Add([pscustomobject]@{
+                        FileName = $StartInfo.FileName
+                        Arguments = @($StartInfo.ArgumentList)
+                        CommandLine = $StartInfo.Arguments
+                        Session = $StartInfo.Environment['BW_SESSION']
+                        Key = $StartInfo.Environment['ANTHROPIC_API_KEY']
+                    })
+                $StartInfo.ArgumentList.Count | Should -Be 0
+                $tokens = ConvertFrom-CmdLine $StartInfo.Arguments
+                $emulated = [System.Diagnostics.ProcessStartInfo]::new($tokens[0])
+                foreach ($token in ($tokens | Select-Object -Skip 1)) { $emulated.ArgumentList.Add($token) }
+                $emulated.Environment.Clear()
+                foreach ($name in $StartInfo.Environment.Keys) { $emulated.Environment[$name] = $StartInfo.Environment[$name] }
+                $emulated.UseShellExecute = $StartInfo.UseShellExecute
+                $emulated.RedirectStandardInput = $StartInfo.RedirectStandardInput
+                $emulated.RedirectStandardOutput = $StartInfo.RedirectStandardOutput
+                $emulated.RedirectStandardError = $StartInfo.RedirectStandardError
+                $emulated.StandardOutputEncoding = $StartInfo.StandardOutputEncoding
+                if ((Get-EnvSnapshot) -cne $Before) { $script:EnvChangedDuringRun++ }
+                $process = [System.Diagnostics.Process]::Start($emulated)
+                if ((Get-EnvSnapshot) -cne $Before) { $script:EnvChangedDuringRun++ }
+                $process
+            } -ParameterFilter { $StartInfo.FileName -eq 'cmd.exe' }
+        }
     }
 
     AfterEach {
@@ -278,8 +358,108 @@ Describe 'Bitwarden scripts' {
             $result = Invoke-Script $SetKey
             $result.ExitCode | Should -Not -Be 0
             $result.Output | Should -BeLike '*2 items named*'
+            $result.Output | Should -BeLike '*Set-AnthropicKey.ps1 -RemoveDuplicates*'
             Get-BwCalls | Should -Be @('status', 'sync', "list items --search $ItemName")
             Assert-NoLeak $result
+        }
+
+        Context 'with -RemoveDuplicates' {
+            BeforeEach {
+                $script:Duplicates = @(
+                    (New-LoginItem -Id 'a' -Password 'fictional-old-a'),
+                    (New-LoginItem -Id 'b' -Password 'fictional-old-b'),
+                    (New-LoginItem -Name "$ItemName-other" -Id 'c' -Password 'fictional-old-c')
+                )
+                $script:DuplicateSecrets = @($FakeKey, $FakeSession, 'fictional-old-a', 'fictional-old-b', 'fictional-old-c')
+            }
+
+            It 'lists the duplicates without their contents, keeps the chosen one with the key and trashes the rest' {
+                New-FakeBw -Items $Duplicates
+                Mock Read-ItemChoice { ' 2 ' }
+                $result = Invoke-Script $SetKey @{ RemoveDuplicates = $true }
+                $result.ExitCode | Should -Be 0
+                $result.Output | Should -BeLike "*2 items named '$ItemName'*"
+                $result.Output | Should -BeLike '*`[1`] id a, last changed 2026-11-01 10:00 UTC, Login item*'
+                $result.Output | Should -BeLike '*`[2`] id b, last changed 2026-11-01 10:00 UTC, Login item*'
+                $result.Output | Should -BeLike "*'$ItemName' updated; the key was read back and matches. 1 duplicate item(s) moved to the trash.*"
+                Should -Invoke Read-ItemChoice -Times 1 -Exactly -ParameterFilter { $Count -eq 2 }
+                Get-BwCalls | Should -Be @('status', 'sync', "list items --search $ItemName", 'edit item b', 'get item b',
+                    'delete item a', "list items --search $ItemName")
+                $state = Get-BwState
+                @($state.items | ForEach-Object id) | Should -Be @('b', 'c')
+                $state.items[0].login.password | Should -BeExactly $FakeKey
+                $state.items[1].login.password | Should -BeExactly 'fictional-old-c'
+                @($state.trash | ForEach-Object id) | Should -Be @('a')
+                Assert-NoLeak $result -Secrets $DuplicateSecrets
+            }
+
+            It 'changes nothing when the selection is <Label>' -ForEach @(
+                @{ Label = 'cancelled'; Choice = '' }
+                @{ Label = 'out of range'; Choice = '3' }
+                @{ Label = 'not a number'; Choice = 'b' }
+            ) {
+                New-FakeBw -Items $Duplicates
+                Mock Read-ItemChoice { $Choice }
+                $result = Invoke-Script $SetKey @{ RemoveDuplicates = $true }
+                $result.ExitCode | Should -Not -Be 0
+                $result.Output | Should -BeLike '*No item was selected; nothing was changed.*'
+                Get-BwCalls | Should -Be @('status', 'sync', "list items --search $ItemName")
+                Assert-NoLeak $result -Secrets $DuplicateSecrets
+            }
+
+            It 'stops before any write when the chosen item is not a Login item' {
+                New-FakeBw -Items @((New-LoginItem -Id 'a'), (New-LoginItem -Id 'b' -Type 2))
+                Mock Read-ItemChoice { '2' }
+                $result = Invoke-Script $SetKey @{ RemoveDuplicates = $true }
+                $result.ExitCode | Should -Not -Be 0
+                $result.Output | Should -BeLike '*`[2`] id b*not a Login item*'
+                $result.Output | Should -BeLike "*'$ItemName' is not a Login item*"
+                Get-BwCalls | Should -Be @('status', 'sync', "list items --search $ItemName")
+                Assert-NoLeak $result
+            }
+
+            It 'keeps the key when moving a duplicate fails, and a re-run finishes the cleanup' {
+                New-FakeBw -Items $Duplicates -Fail 'delete item'
+                Mock Read-ItemChoice { '1' }
+                $first = Invoke-Script $SetKey @{ RemoveDuplicates = $true }
+                $first.ExitCode | Should -Not -Be 0
+                $first.Output | Should -BeLike '*bw failed to move a duplicate item to the trash*'
+                (Get-BwState).items[0].login.password | Should -BeExactly $FakeKey
+                Assert-NoLeak $first -Secrets $DuplicateSecrets
+
+                Set-BwState @{ fail = @(); calls = @() }
+                $second = Invoke-Script $SetKey @{ RemoveDuplicates = $true }
+                $second.ExitCode | Should -Be 0
+                $second.Output | Should -BeLike '*1 duplicate item(s) moved to the trash*'
+                @((Get-BwState).items | ForEach-Object id) | Should -Be @('a', 'c')
+                Assert-NoLeak $second -Secrets $DuplicateSecrets
+
+                # Once one item is left, the switch is a plain update: no prompt, nothing to trash.
+                Set-BwState @{ calls = @() }
+                $third = Invoke-Script $SetKey @{ RemoveDuplicates = $true }
+                $third.ExitCode | Should -Be 0
+                $third.Output | Should -BeLike "*'$ItemName' updated; the key was read back and matches."
+                Get-BwCalls | Should -Be @('status', 'sync', "list items --search $ItemName", 'edit item a', 'get item a')
+                Should -Invoke Read-ItemChoice -Times 2 -Exactly
+            }
+
+            It 'creates the item when none exists' {
+                New-FakeBw
+                $result = Invoke-Script $SetKey @{ RemoveDuplicates = $true }
+                $result.ExitCode | Should -Be 0
+                $result.Output | Should -BeLike "*'$ItemName' created*"
+                (Get-BwState).items.Count | Should -Be 1
+            }
+
+            It 'fails when the duplicates are still there after the cleanup' {
+                New-FakeBw -Items $Duplicates -Delete ignored
+                Mock Read-ItemChoice { '2' }
+                $result = Invoke-Script $SetKey @{ RemoveDuplicates = $true }
+                $result.ExitCode | Should -Not -Be 0
+                $result.Output | Should -BeLike "*still has 2 items named '$ItemName' after the cleanup*-RemoveDuplicates again*"
+                $result.Output | Should -Not -BeLike '*moved to the trash*'
+                Assert-NoLeak $result -Secrets $DuplicateSecrets
+            }
         }
 
         It 'stops when bw <Fail> fails' -ForEach @(
@@ -353,7 +533,7 @@ Describe 'Bitwarden scripts' {
         It 'does not start the child when <Label>' -ForEach @(
             @{ Label = 'the item is missing'; Items = @(); Message = '*Set-AnthropicKey.ps1*' }
             @{ Label = 'only a fuzzy match exists'; Items = @(@{ id = 'x'; type = 1; name = 'foliochain/ANTHROPIC_API_KEY-old'; login = @{ password = 'fictional-old' } }); Message = '*Set-AnthropicKey.ps1*' }
-            @{ Label = 'the item name is ambiguous'; Items = @(@{ id = 'a'; type = 1; name = 'foliochain/ANTHROPIC_API_KEY'; login = @{ password = 'k1' } }, @{ id = 'b'; type = 1; name = 'foliochain/ANTHROPIC_API_KEY'; login = @{ password = 'k2' } }); Message = '*2 items named*' }
+            @{ Label = 'the item name is ambiguous'; Items = @(@{ id = 'a'; type = 1; name = 'foliochain/ANTHROPIC_API_KEY'; login = @{ password = 'k1' } }, @{ id = 'b'; type = 1; name = 'foliochain/ANTHROPIC_API_KEY'; login = @{ password = 'k2' } }); Message = '*2 items named*-RemoveDuplicates*' }
             @{ Label = 'the stored key is empty'; Items = @(@{ id = 'a'; type = 1; name = 'foliochain/ANTHROPIC_API_KEY'; login = @{ password = '' } }); Message = '*empty password*' }
             @{ Label = 'the stored key is whitespace'; Items = @(@{ id = 'a'; type = 1; name = 'foliochain/ANTHROPIC_API_KEY'; login = @{ password = " `t`n" } }); Message = '*empty password*' }
             @{ Label = 'the stored key is null'; Items = @(@{ id = 'a'; type = 1; name = 'foliochain/ANTHROPIC_API_KEY'; login = @{ password = $null } }); Message = '*empty password*' }
@@ -414,6 +594,114 @@ Describe 'Bitwarden scripts' {
             $env:BW_SESSION | Should -BeExactly $CallerSession
             $env:ANTHROPIC_API_KEY | Should -BeNullOrEmpty
             Assert-NoLeak $result
+        }
+    }
+    Describe 'Batch-file shims (npm bw.cmd)' {
+        It 'picks <Expected> from <Paths> on Windows (PreferNative: <PreferNative>)' -ForEach @(
+            @{ Paths = @('C:\npm\bw', 'C:\npm\bw.cmd', 'C:\tools\bw.exe'); PreferNative = $true; Expected = 'C:\tools\bw.exe' }
+            @{ Paths = @('C:\npm\bw', 'C:\npm\bw.cmd', 'C:\tools\bw.exe'); PreferNative = $false; Expected = 'C:\npm\bw.cmd' }
+            @{ Paths = @('C:\npm\bw', 'C:\npm\bw.CMD'); PreferNative = $true; Expected = 'C:\npm\bw.CMD' }
+            @{ Paths = @('C:\npm\bw', 'C:\npm\bw.js'); PreferNative = $true; Expected = $null }
+            @{ Paths = @(); PreferNative = $true; Expected = $null }
+        ) {
+            Select-FoliochainExecutable -Path $Paths -PreferNative:$PreferNative -Windows $true | Should -Be $Expected
+        }
+
+        It 'uses the first match outside Windows' {
+            Select-FoliochainExecutable -Path @('/usr/bin/bw', '/opt/bw.cmd') -PreferNative -Windows $false | Should -Be '/usr/bin/bw'
+        }
+
+        It 'starts a native program with separate arguments' {
+            $startInfo = New-FoliochainStartInfo -Path 'C:\tools\bw.exe' -Arguments @('list', 'a "b" & c%') -What 'bw list'
+            $startInfo.FileName | Should -Be 'C:\tools\bw.exe'
+            @($startInfo.ArgumentList) | Should -Be @('list', 'a "b" & c%')
+        }
+
+        It 'starts a batch file explicitly through cmd.exe with every argument quoted' {
+            $path = 'C:\Users\Fictional User\AppData\Roaming\npm\bw.cmd'
+            $startInfo = New-FoliochainStartInfo -Path $path -Arguments @('list', 'items', '--search', 'foliochain/ANTHROPIC_API_KEY', '', 'a b') -What 'bw list'
+            $startInfo.FileName | Should -Be $(if ($env:ComSpec) { $env:ComSpec } else { 'cmd.exe' })
+            $startInfo.ArgumentList.Count | Should -Be 0
+            $startInfo.Arguments | Should -BeExactly ('/d /v:off /s /c ""C:\Users\Fictional User\AppData\Roaming\npm\bw.cmd" "list" "items" ' +
+                '"--search" "foliochain/ANTHROPIC_API_KEY" "" "a b""')
+        }
+
+        It 'refuses to pass <Value> through a batch file' -ForEach @(
+            @{ Value = 'R&D/KEY' }, @{ Value = '50%PATH%' }, @{ Value = 'a"b' }, @{ Value = 'a^b' }, @{ Value = 'a!b' }
+            @{ Value = 'a|b' }, @{ Value = 'a<b>' }, @{ Value = '(x)' }, @{ Value = "a`nb" }, @{ Value = 'C:\dir\' }
+        ) {
+            { New-FoliochainStartInfo -Path 'C:\npm\bw.cmd' -Arguments @('list', $Value) -What 'bw list' } |
+                Should -Throw '*bw list was not started*batch file*'
+        }
+
+        It 'refuses a batch file whose path cmd.exe would expand' {
+            { New-FoliochainStartInfo -Path 'C:\100%\bw.cmd' -Arguments @('status') -What 'bw status' } | Should -Throw '*batch file*'
+        }
+
+        Context 'end to end' {
+            BeforeEach {
+                if (-not $IsWindows) {
+                    Mock Get-Command { [pscustomobject]@{ Source = $ShimPath } } -ParameterFilter { $Name -contains 'bw' }
+                }
+            }
+
+            It 'stores the key through bw.cmd: stdin, the unlock session and the exit codes get through' {
+                New-FakeBw -Shim -Status locked
+                $first = Invoke-Script $SetKey
+                $first.ExitCode | Should -Be 0
+                $first.Output | Should -BeLike "*'$ItemName' created*"
+                Assert-NoLeak $first
+                Mock Read-HiddenKey { "$FakeKey-v2" }
+                $second = Invoke-Script $SetKey
+                $second.ExitCode | Should -Be 0
+                $second.Output | Should -BeLike "*'$ItemName' updated*"
+                Assert-NoLeak $second -Secrets @($FakeKey, "$FakeKey-v2", $FakeSession)
+
+                @($Started | Where-Object { $_.FileName -ne 'cmd.exe' -and -not $IsWindows }).Count | Should -Be 0
+                $state = Get-BwState
+                $state.items.Count | Should -Be 1
+                $state.items[0].login.password | Should -BeExactly "$FakeKey-v2"
+                $state.calls[1].args -join ' ' | Should -Be 'unlock --raw'
+                $state.calls[1].interactive | Should -BeTrue
+                @($state.calls | Where-Object { -not $_.interactive } | ForEach-Object { $_.args -join ' ' }) |
+                    Should -Contain "list items --search $ItemName"
+                ($state.calls | Where-Object { $_.args[0] -eq 'create' }).stdin | Should -Not -BeNullOrEmpty
+                @($state.calls | Select-Object -Skip 2 | ForEach-Object { $_.session } | Select-Object -Unique) | Should -Be @($FakeSession)
+            }
+
+            It 'stops before listing when the item name cannot pass through bw.cmd' {
+                New-FakeBw -Shim
+                $result = Invoke-Script $SetKey @{ ItemName = 'R&D/KEY' }
+                $result.ExitCode | Should -Not -Be 0
+                $result.Output | Should -BeLike '*bw list was not started*bw.cmd*batch file*'
+                Get-BwCalls | Should -Be @('status', 'sync')
+                Assert-NoLeak $result
+            }
+
+            It 'runs a child batch file with the key, without BW_SESSION and with its arguments and exit code' {
+                New-FakeBw -Shim -Items @(New-LoginItem)
+                $env:BW_SESSION = $CallerSession
+                $child = New-FakeShim -Dir $TestDrive -Name 'child' -Target @($FakeChild, $ChildReport)
+                $passThrough = @('two words', '-I', '--flag=a/b', '')
+                $result = Invoke-Script $Launcher (@($child, '5') + $passThrough)
+                $result.ExitCode | Should -Be 5
+                $report = Read-ChildReport
+                $report.key | Should -BeExactly $FakeKey
+                $report.has_bw_session | Should -BeFalse
+                $report.args | Should -Be $passThrough
+                $env:BW_SESSION | Should -BeExactly $CallerSession
+                Assert-NoLeak $result
+            }
+
+            It 'does not start a child batch file with arguments cmd.exe would interpret' {
+                New-FakeBw -Shim -Items @(New-LoginItem)
+                $child = New-FakeShim -Dir $TestDrive -Name 'child' -Target @($FakeChild, $ChildReport)
+                $result = Invoke-Script $Launcher @($child, '0', '-c', 'print("x")')
+                $result.ExitCode | Should -Not -Be 0
+                $result.Output | Should -BeLike "*command '$child' was not started*batch file*"
+                Test-Path $ChildReport | Should -BeFalse
+                Assert-NoLeak $result
+            }
         }
     }
 }

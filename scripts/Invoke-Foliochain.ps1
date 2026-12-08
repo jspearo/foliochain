@@ -11,6 +11,8 @@ Reads the key from the password field of the Bitwarden Login item (default folio
 Arguments after <command> pass through unchanged; -ItemName is recognised only before <command>. The launcher exits
 with the command's exit code. The calling session's environment is not changed, and the key is never printed,
 passed as a process argument or written to a file.
+A command that resolves to a batch file (.cmd/.bat) is started through cmd.exe and only with arguments that cmd.exe
+cannot reinterpret (letters, digits, spaces and _ . , : / \ @ + = ~ -); otherwise nothing is started.
 
 .EXAMPLE
 pwsh scripts/Invoke-Foliochain.ps1 uv run python -m foliochain.task1
@@ -41,11 +43,11 @@ Example: scripts/Invoke-Foliochain.ps1 uv run python -m foliochain.task1
 
 function Start-WithKey {
     param([Parameter(Mandatory)][AllowEmptyString()][string[]]$CommandLine, [Parameter(Mandatory)][string]$Key)
-    $command = Get-Command -Name $CommandLine[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $command) { throw (New-FoliochainError "command '$($CommandLine[0])' was not found; nothing was started.") }
+    $path = Resolve-FoliochainCommand -Name $CommandLine[0]
+    if (-not $path) { throw (New-FoliochainError "command '$($CommandLine[0])' was not found; nothing was started.") }
 
-    $startInfo = [System.Diagnostics.ProcessStartInfo]::new($command.Source)
-    foreach ($argument in ($CommandLine | Select-Object -Skip 1)) { $startInfo.ArgumentList.Add([string]$argument) }
+    $arguments = @($CommandLine | Select-Object -Skip 1 | ForEach-Object { [string]$_ })
+    $startInfo = New-FoliochainStartInfo -Path $path -Arguments $arguments -What "command '$($CommandLine[0])'"
     $startInfo.UseShellExecute = $false
     $startInfo.Environment['ANTHROPIC_API_KEY'] = $Key
     $null = $startInfo.Environment.Remove('BW_SESSION')

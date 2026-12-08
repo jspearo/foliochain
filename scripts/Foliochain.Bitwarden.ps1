@@ -4,7 +4,10 @@
 # - The calling session's environment is never changed: no $env: writes. A BW_SESSION obtained by unlocking and
 #   the API key go only into the environment block of the process being started (ProcessStartInfo.Environment).
 # - Secrets never go into process arguments; item data reaches bw through stdin only.
-# - bw output is captured, never printed, and never written to a file.
+# - bw output is captured and never written to a file. It is never printed, except the ids and revision dates of
+#   duplicate items, which Set-AnthropicKey.ps1 -RemoveDuplicates lists so that Jano can choose the one to keep.
+# - A batch file (.cmd/.bat, such as the bw.cmd that npm installs on Windows) is started explicitly through cmd.exe
+#   and only with arguments that cmd.exe cannot reinterpret; see New-FoliochainStartInfo.
 # - Error messages are fixed texts; they never include bw output or exception messages that could quote it.
 
 $script:DefaultItemName = 'foliochain/ANTHROPIC_API_KEY'
@@ -43,12 +46,63 @@ function Wait-FoliochainProcess {
     $Process.WaitForExit()
 }
 
+function Select-FoliochainExecutable {
+    # Picks the program to start from the PATH matches of a command name, given in PATH order, or $null. On Windows
+    # only .exe, .com, .cmd and .bat files can be started (npm also installs an extensionless sh script and a .ps1
+    # next to bw.cmd), and with -PreferNative an .exe or .com wins over a batch file. Elsewhere the first match wins.
+    param([AllowEmptyCollection()][string[]]$Path = @(), [switch]$PreferNative, [bool]$Windows = $IsWindows)
+    if (-not $Windows) { return $Path | Select-Object -First 1 }
+    $native = @($Path | Where-Object { [System.IO.Path]::GetExtension($_) -in '.exe', '.com' })
+    if ($PreferNative -and $native.Count -gt 0) { return $native[0] }
+    $Path | Where-Object { [System.IO.Path]::GetExtension($_) -in '.exe', '.com', '.cmd', '.bat' } | Select-Object -First 1
+}
+
+function Resolve-FoliochainCommand {
+    # The path of the program to start for a command name (or path), or $null when there is none.
+    param([Parameter(Mandatory)][string]$Name, [switch]$PreferNative)
+    $paths = @(Get-Command -Name $Name -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object Source)
+    Select-FoliochainExecutable -Path $paths -PreferNative:$PreferNative
+}
+
+function New-FoliochainStartInfo {
+    # A ProcessStartInfo that starts $Path with $Arguments as separate arguments.
+    # A batch file (.cmd/.bat, e.g. npm's bw.cmd) is not a program: Windows runs it through cmd.exe, which expands
+    # %VAR% (even inside quotes) and treats " & | < > ^ ( ) as syntax, so the usual argument quoting does not keep
+    # argument boundaries and can run something else. A batch file is therefore started explicitly as
+    # cmd.exe /d /v:off /s /c ""<path>" "<arg>" ...", which keeps stdin, the environment block and the exit code,
+    # and only with a path and arguments that cmd.exe and the program behind the shim read back unchanged;
+    # anything else stops before the start.
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [AllowEmptyCollection()][AllowEmptyString()][string[]]$Arguments = @(),
+        [Parameter(Mandatory)][string]$What
+    )
+    if ([System.IO.Path]::GetExtension($Path) -notin '.cmd', '.bat') {
+        $startInfo = [System.Diagnostics.ProcessStartInfo]::new($Path)
+        foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add($argument) }
+        return $startInfo
+    }
+    $unsafe = $Path -match '["%!^\p{Cc}]'
+    foreach ($argument in $Arguments) {
+        if ($argument -cnotmatch '^[A-Za-z0-9 _.,:/\\@+=~-]*$' -or $argument.EndsWith('\')) { $unsafe = $true }
+    }
+    if ($unsafe) {
+        throw (New-FoliochainError ("$What was not started: '$([System.IO.Path]::GetFileName($Path))' is a batch file, which " +
+                'runs through cmd.exe, and its path or arguments contain characters that cmd.exe would interpret. ' +
+                'Use a native .exe, or arguments with only letters, digits, spaces and _ . , : / \ @ + = ~ - (not ending in \).'))
+    }
+    $line = (@($Path) + @($Arguments) | ForEach-Object { "`"$_`"" }) -join ' '
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new($(if ($env:ComSpec) { $env:ComSpec } else { 'cmd.exe' }))
+    $startInfo.Arguments = "/d /v:off /s /c `"$line`""
+    $startInfo
+}
+
 function Resolve-Bw {
-    $command = Get-Command -Name 'bw' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $command) {
+    $path = Resolve-FoliochainCommand -Name 'bw' -PreferNative
+    if (-not $path) {
         throw (New-FoliochainError 'Bitwarden CLI (bw) is not on PATH. Install it (https://bitwarden.com/help/cli/) and run bw login once.')
     }
-    $command.Source
+    $path
 }
 
 function Invoke-Bw {
@@ -60,9 +114,8 @@ function Invoke-Bw {
         [string]$StdIn,
         [switch]$Interactive
     )
-    $startInfo = [System.Diagnostics.ProcessStartInfo]::new($Bw.Path)
-    foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add($argument) }
-    if (-not $Interactive) { $startInfo.ArgumentList.Add('--nointeractive') }
+    $allArguments = @($Arguments) + @(if (-not $Interactive) { '--nointeractive' })
+    $startInfo = New-FoliochainStartInfo -Path $Bw.Path -Arguments $allArguments -What "bw $($Arguments[0])"
     $startInfo.UseShellExecute = $false
     $startInfo.RedirectStandardOutput = $true
     $startInfo.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -144,27 +197,45 @@ function Initialize-Bitwarden {
     $bw
 }
 
-function Find-KeyItem {
-    # Returns the one item whose name is exactly $ItemName, or $null. bw --search is fuzzy, so its results are
-    # filtered here; more than one exact match is an error.
+function Find-KeyItems {
+    # Every item whose name is exactly $ItemName (bw --search is fuzzy, so its results are filtered here).
     param([Parameter(Mandatory)][hashtable]$Bw, [Parameter(Mandatory)][string]$ItemName)
     $output = Invoke-BwChecked -Bw $Bw -Arguments @('list', 'items', '--search', $ItemName) -What 'list items'
     $items = ConvertFrom-BwJson -Text $output -What 'bw list items'
     if ($items -isnot [System.Collections.IList]) { throw (New-FoliochainError 'bw returned malformed output for bw list items.') }
-    $matched = @(foreach ($item in $items) {
+    , @(foreach ($item in $items) {
             if ($item -isnot [System.Collections.IDictionary]) { throw (New-FoliochainError 'bw returned malformed output for bw list items.') }
-            if ($item['name'] -is [string] -and $item['name'] -ceq $ItemName) { $item }
+            if ($item['name'] -is [string] -and $item['name'] -ceq $ItemName) {
+                # Ids are GUIDs; anything else is not a bw item (and could not be shown or passed on safely).
+                if ($item['id'] -isnot [string] -or $item['id'] -cnotmatch '^[A-Za-z0-9-]+$') {
+                    throw (New-FoliochainError 'bw returned malformed output for bw list items.')
+                }
+                $item
+            }
         })
-    if ($matched.Count -gt 1) {
-        throw (New-FoliochainError "Bitwarden has $($matched.Count) items named '$ItemName'. Delete the extra ones so that exactly one remains.")
-    }
-    if ($matched.Count -eq 0) { return $null }
-    $item = $matched[0]
-    if ($item['id'] -isnot [string] -or -not $item['id']) { throw (New-FoliochainError 'bw returned malformed output for bw list items.') }
-    if ($item['type'] -ne $script:BwLoginItemType) {
+}
+
+function Get-DuplicateMessage {
+    param([Parameter(Mandatory)][int]$Count, [Parameter(Mandatory)][string]$ItemName)
+    "Bitwarden has $Count items named '$ItemName'; nothing was changed. Run scripts/Set-AnthropicKey.ps1 " +
+    '-RemoveDuplicates: it asks which item to keep, stores the key in it and moves the others to the trash.'
+}
+
+function Assert-LoginItem {
+    param([Parameter(Mandatory)][System.Collections.IDictionary]$Item, [Parameter(Mandatory)][string]$ItemName)
+    if ($Item['type'] -ne $script:BwLoginItemType) {
         throw (New-FoliochainError "Bitwarden item '$ItemName' is not a Login item; the key must be in the password field of a Login item.")
     }
-    $item
+}
+
+function Find-KeyItem {
+    # Returns the one item whose name is exactly $ItemName, or $null. More than one exact match is an error.
+    param([Parameter(Mandatory)][hashtable]$Bw, [Parameter(Mandatory)][string]$ItemName)
+    $matched = Find-KeyItems -Bw $Bw -ItemName $ItemName
+    if ($matched.Count -gt 1) { throw (New-FoliochainError (Get-DuplicateMessage -Count $matched.Count -ItemName $ItemName)) }
+    if ($matched.Count -eq 0) { return $null }
+    Assert-LoginItem -Item $matched[0] -ItemName $ItemName
+    $matched[0]
 }
 
 function Get-ItemPassword {
