@@ -49,6 +49,15 @@ MONETARY = [
     "SELECT COUNT(corrected_gross) FROM month_documents",
     "SELECT printf('%f', corrected_gross) FROM month_documents",
     "SELECT doc_id FROM month_documents WHERE corrected_gross > (SELECT AVG(corrected_gross) FROM month_documents)",
+    # Strings and quoted names that look like operators or keywords change neither nesting nor neighbours.
+    "SELECT CAST(ROUND(SUM(COALESCE(NULLIF(')', ')'), NULLIF(')', ')'), corrected_gross, '(', '(', '(', '('))) "
+    "AS INTEGER) FROM month_documents",
+    "SELECT SUM(corrected_gross ')') FROM month_documents",
+    'SELECT SUM(corrected_gross ")") FROM month_documents',
+    "SELECT SUM(corrected_gross [)]) FROM month_documents",
+    "SELECT corrected_gross ',' FROM month_documents",
+    "SELECT corrected_gross 'x' FROM month_documents",
+    "SELECT ',' corrected_gross FROM month_documents",
 ]
 
 UNCLASSIFIABLE = [
@@ -62,6 +71,9 @@ UNCLASSIFIABLE = [
     "SELECT :month",
     "SELECT (1",
     "SELECT 1)",
+    "'SELECT' corrected_gross FROM month_documents",
+    "SELECT supplier FROM month_documents ORDER BY supplier COLLATE NOCASE",
+    "SELECT doc_id FROM month_documents WHERE corrected_gross > 100 COLLATE BINARY",
 ]
 
 
