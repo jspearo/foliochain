@@ -65,6 +65,7 @@ function Invoke-Bw {
     if (-not $Interactive) { $startInfo.ArgumentList.Add('--nointeractive') }
     $startInfo.UseShellExecute = $false
     $startInfo.RedirectStandardOutput = $true
+    $startInfo.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
     $startInfo.RedirectStandardError = -not $Interactive
     $startInfo.RedirectStandardInput = -not $Interactive
     if ($Bw.Session) { $startInfo.Environment['BW_SESSION'] = $Bw.Session }
