@@ -452,6 +452,55 @@ def test_ensure_refuses_incomplete_month(month_dir, tmp_path):
     assert snapshot(copy) == before
 
 
+def _set(path: tuple, value):
+    def edit(data):
+        target = data
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+        return data
+
+    return edit
+
+
+MALFORMED_MANIFESTS = {
+    "suppliers file null": _set(("expected_suppliers_file",), None),
+    "suppliers file number": _set(("expected_suppliers_file",), 42),
+    "suppliers file absolute": _set(("expected_suppliers_file",), "/etc/hostname"),
+    "suppliers file outside": _set(("expected_suppliers_file",), "../expected-monthly.yaml"),
+    "document file null": _set(("documents", 0, "file"), None),
+    "document email absent": _set(("documents", 0, "email"), "emails/no-such-email.eml"),
+    "document email of another e-mail": _set(("documents", 0, "email"), "emails/email-02-rent.eml"),
+    "email file list": _set(("emails", 0, "file"), ["emails/x.eml"]),
+    "email unknown document": _set(("emails", 0, "documents"), ["doc-99"]),
+    "unknown supplier": _set(("documents", 0, "supplier_id"), "nobody"),
+    "unknown missing supplier": _set(("missing",), ["nobody"]),
+    "unknown duplicate": _set(("documents", 0, "duplicate_of"), "doc-99"),
+    "not an object": lambda data: [data],
+}
+
+
+@pytest.mark.parametrize("case", MALFORMED_MANIFESTS)
+def test_ensure_and_cli_refuse_malformed_manifest(case, month_dir, tmp_path, capsys):
+    copy = tmp_path / "copy"
+    shutil.copytree(month_dir, copy)
+    data = MALFORMED_MANIFESTS[case](json.loads((copy / "manifest.json").read_text(encoding="utf-8")))
+    (copy / "manifest.json").write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    before = snapshot(tmp_path)
+    with pytest.raises(DemoMonthError, match="not a readable demo manifest"):
+        ensure_month(MONTH, copy)
+    assert main(["--out", str(copy)]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "not a readable demo manifest" in err
+    assert snapshot(tmp_path) == before
+
+
+def test_manifest_files_include_document_emails(manifest):
+    files = manifest.files()
+    assert len(files) == len(set(files))
+    assert {d.email for d in manifest.documents} <= set(files)
+
+
 def test_generate_refuses_non_empty_directory(tmp_path):
     (tmp_path / "x.txt").write_text("x\n")
     with pytest.raises(DemoMonthError):

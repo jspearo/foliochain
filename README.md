@@ -92,7 +92,8 @@ manifest = ensure_month("2026-11", "data/demo/2026-11")  # generates it, or reus
 ```
 
 `generate_month` writes into an empty or new directory, `load_manifest` reads a generated month into typed objects
-(`Decimal` amounts, `datetime.date` dates). For developers, `uv run python -m foliochain.demo --month 2026-11`
+(`Decimal` amounts, `datetime.date` dates) and rejects a manifest with malformed paths or dangling references.
+For developers, `uv run python -m foliochain.demo --month 2026-11`
 does the same as `ensure_month` and prints a summary; the output goes to `data/demo/<month>/` (git-ignored, never
 committed), `--out` and `--seed` override the directory and the seed.
 

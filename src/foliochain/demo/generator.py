@@ -439,12 +439,12 @@ def ensure_month_status(month: str, out_dir: str | Path, seed: int = DEFAULT_SEE
         raise DemoMonthError(f"output directory {out} is not empty and has no {MANIFEST_FILE}; use a new directory")
     try:
         manifest = load_manifest(out)
-    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, RecursionError) as exc:
         raise DemoMonthError(f"{out / MANIFEST_FILE} is not a readable demo manifest ({exc!r})") from exc
     found = (manifest.month, manifest.seed, manifest.schema_version)
     if found != (month, seed, SCHEMA_VERSION):
         raise DemoMonthError(
-            f"{out} holds month {found[0]} with seed {found[1]} and schema {found[2]}, "
+            f"{out} holds month {found[0]!r} with seed {found[1]!r} and schema {found[2]!r}, "
             f"not month {month} with seed {seed} and schema {SCHEMA_VERSION}; use another directory"
         )
     absent = [name for name in manifest.files() if not (out / name).is_file()]

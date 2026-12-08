@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -35,6 +35,16 @@ def _amount(value: Decimal) -> str:
 
 def _rate(value: Decimal) -> str:
     return str(value)
+
+
+def _path(value: Any, what: str) -> str:
+    """Check that ``value`` is a relative ``/``-separated path that stays inside the month directory."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{what} must be a non-empty string, not {value!r}")
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts or any(char in value for char in "\\:\0"):
+        raise ValueError(f"{what} must be a relative path inside the month directory, not {value!r}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -148,9 +158,9 @@ class Document:
         expected_vat = data.get("expected_vat")
         return cls(
             id=data["id"],
-            file=data["file"],
+            file=_path(data["file"], "document file"),
             format=data["format"],
-            email=data["email"],
+            email=_path(data["email"], "document email"),
             supplier_id=data["supplier_id"],
             invoice_number=data["invoice_number"],
             issue_date=date.fromisoformat(data["issue_date"]),
@@ -192,7 +202,7 @@ class Email:
     def from_json(cls, data: dict[str, Any]) -> Email:
         return cls(
             id=data["id"],
-            file=data["file"],
+            file=_path(data["file"], "email file"),
             sender=data["from"],
             to=data["to"],
             subject=data["subject"],
@@ -274,8 +284,29 @@ class Manifest:
         return next(d for d in self.documents if d.id == document_id)
 
     def files(self) -> list[str]:
-        """Every file the manifest lists (documents, e-mails and the expected-suppliers file)."""
-        return [self.expected_suppliers_file, *(d.file for d in self.documents), *(e.file for e in self.emails)]
+        """Every file the manifest lists: the expected-suppliers file, documents, their e-mails and all e-mails."""
+        listed = [self.expected_suppliers_file, *(d.file for d in self.documents), *(d.email for d in self.documents)]
+        return list(dict.fromkeys([*listed, *(e.file for e in self.emails)]))
+
+    def check_references(self) -> None:
+        """Raise :class:`ValueError` unless every id and e-mail reference points to an entry of this manifest."""
+        supplier_ids = {s.id for s in self.suppliers}
+        document_ids = {d.id for d in self.documents}
+        emails = {e.file: e for e in self.emails}
+        for supplier_id in self.missing:
+            if supplier_id not in supplier_ids:
+                raise ValueError(f"missing lists unknown supplier {supplier_id!r}")
+        for doc in self.documents:
+            if doc.supplier_id not in supplier_ids:
+                raise ValueError(f"document {doc.id!r} has unknown supplier {doc.supplier_id!r}")
+            if doc.duplicate_of is not None and doc.duplicate_of not in document_ids:
+                raise ValueError(f"document {doc.id!r} is a duplicate of unknown document {doc.duplicate_of!r}")
+            if doc.email not in emails or doc.id not in emails[doc.email].documents:
+                raise ValueError(f"document {doc.id!r} is not attached to its e-mail {doc.email!r}")
+        for mail in self.emails:
+            for document_id in mail.documents:
+                if document_id not in document_ids or self.document(document_id).email != mail.file:
+                    raise ValueError(f"e-mail {mail.id!r} lists document {document_id!r}, which it does not carry")
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -298,11 +329,12 @@ class Manifest:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Manifest:
-        return cls(
+        """Parse and check a manifest; a malformed one raises :class:`ValueError`, :class:`KeyError` or similar."""
+        manifest = cls(
             month=data["month"],
             seed=data["seed"],
             schema_version=data["schema_version"],
-            expected_suppliers_file=data["expected_suppliers_file"],
+            expected_suppliers_file=_path(data["expected_suppliers_file"], "expected_suppliers_file"),
             company=Party.from_json(data["company"]),
             suppliers=tuple(Supplier.from_json(s) for s in data["suppliers"]),
             documents=tuple(Document.from_json(d) for d in data["documents"]),
@@ -311,6 +343,8 @@ class Manifest:
             totals=Totals.from_json(data["totals"]),
             expected_totals=Totals.from_json(data["expected_totals"]),
         )
+        manifest.check_references()
+        return manifest
 
 
 def load_manifest(directory: str | Path) -> Manifest:
