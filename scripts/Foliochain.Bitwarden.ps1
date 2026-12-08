@@ -1,4 +1,5 @@
-# Shared helpers for Set-AnthropicKey.ps1, Invoke-Foliochain.ps1 and Test-FoliochainBitwarden.ps1. Dot-sourced, not run directly.
+# Shared helpers for Set-AnthropicKey.ps1, Invoke-Foliochain.ps1 and Test-FoliochainBitwarden.ps1.
+# Dot-sourced, not run directly.
 #
 # Secret handling rules this file keeps:
 # - The calling session's environment is never changed: no $env: writes. A BW_SESSION obtained by unlocking and
