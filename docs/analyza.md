@@ -99,18 +99,21 @@ README so screenshotom ukážky (screenshot do Nextcloudu/README odkaz, nie bin�
 
 | Issue | Závisí od | Poznámka |
 |---|---|---|
-| Kľúč Claude API: skript Bitwarden → prostredie behu | — | jeden príkaz pre Jana |
-| Demo dáta: generátor vymysleného mesiaca (z folio) | — | spoločné pre 1–3 |
-| Úloha 1: skript s tool use | kľúč, demo dáta | |
-| Úloha 2: databáza + docker compose (Postgres, n8n, LangFlow) | demo dáta | |
-| Úloha 2: workflow n8n | DB | |
-| Úloha 2: flow LangFlow | DB | |
-| Úloha 3: MCP server `folio-tools` | demo dáta | |
-| Úloha 3: graf mesačného spracovania (LangGraph) | MCP server, kľúč | |
-| Úloha 3: ReAct agent na otázky nad mesiacom | graf | |
-| Odovzdanie: README pre lektora, verejné repo alebo prístup | všetky | robí Jano |
+| [foliochain#1](https://github.com/jspearo/foliochain/issues/1) Rozhodnutie: zadania, cieľ, stack, otvorené otázky | — | `decision`, `needs:jd` |
+| [foliochain#2](https://github.com/jspearo/foliochain/issues/2) Kľúč Claude API: skript Bitwarden → prostredie behu | — | jeden príkaz pre Jana |
+| [foliochain#3](https://github.com/jspearo/foliochain/issues/3) Demo dáta: generátor vymysleného mesiaca (z folio) | — | spoločné pre 1–3 |
+| [foliochain#4](https://github.com/jspearo/foliochain/issues/4) Úloha 1: skript s tool use | [foliochain#2](https://github.com/jspearo/foliochain/issues/2), [foliochain#3](https://github.com/jspearo/foliochain/issues/3) | |
+| [foliochain#5](https://github.com/jspearo/foliochain/issues/5) Úloha 2: databáza + docker compose (Postgres, n8n, LangFlow) | [foliochain#3](https://github.com/jspearo/foliochain/issues/3) | |
+| [foliochain#6](https://github.com/jspearo/foliochain/issues/6) Úloha 2: workflow n8n | [foliochain#5](https://github.com/jspearo/foliochain/issues/5) | |
+| [foliochain#7](https://github.com/jspearo/foliochain/issues/7) Úloha 2: flow LangFlow | [foliochain#5](https://github.com/jspearo/foliochain/issues/5) | |
+| [foliochain#8](https://github.com/jspearo/foliochain/issues/8) Úloha 3: MCP server `folio-tools` | [foliochain#3](https://github.com/jspearo/foliochain/issues/3) | |
+| [foliochain#9](https://github.com/jspearo/foliochain/issues/9) Úloha 3: graf mesačného spracovania (LangGraph) | [foliochain#2](https://github.com/jspearo/foliochain/issues/2), [foliochain#8](https://github.com/jspearo/foliochain/issues/8) | |
+| [foliochain#10](https://github.com/jspearo/foliochain/issues/10) Úloha 3: ReAct agent na otázky nad mesiacom | [foliochain#9](https://github.com/jspearo/foliochain/issues/9) | |
+| Odovzdanie: README pre lektora, verejné repo alebo prístup | všetky | robí Jano, bez issue |
 
 ## Otvorené otázky pre Jana
+
+Aj v [foliochain#1](https://github.com/jspearo/foliochain/issues/1) (otázky 7 a 8 navyše: poradie úloh 2/3, screenshoty).
 
 1. Lektor potrebuje vidieť repo: zverejniť `foliochain` (bez tajomstiev a reálnych dát) alebo pozvať lektora?
 2. Úloha 2: n8n **aj** LangFlow, alebo stačí jedna platforma?
