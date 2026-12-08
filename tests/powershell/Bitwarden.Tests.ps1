@@ -327,9 +327,24 @@ Describe 'Bitwarden scripts' {
 
         It 'honours -ItemName' {
             New-FakeBw
-            $result = Invoke-Script $SetKey @{ ItemName = 'other/KEY' }
+            $result = Invoke-Script $SetKey @{ ItemName = 'foliochain/OTHER_KEY' }
             $result.ExitCode | Should -Be 0
-            (Get-BwState).items[0].name | Should -BeExactly 'other/KEY'
+            (Get-BwState).items[0].name | Should -BeExactly 'foliochain/OTHER_KEY'
+        }
+
+        It 'refuses -ItemName <Name> before starting bw, even with -RemoveDuplicates' -ForEach @(
+            @{ Name = 'Gmail' }, @{ Name = 'other/KEY' }, @{ Name = 'Foliochain/KEY' }, @{ Name = 'foliochain/' }
+        ) {
+            $unrelated = New-LoginItem -Name $Name -Password 'fictional-unrelated' -Id 'unrelated'
+            New-FakeBw -Items @($unrelated, (New-LoginItem -Name $Name -Password 'fictional-twin' -Id 'twin'))
+            $result = Invoke-Script $SetKey @{ ItemName = $Name; RemoveDuplicates = $true }
+            $result.ExitCode | Should -Not -Be 0
+            $result.Output | Should -BeLike "*'$Name' is not allowed*must start with 'foliochain/'*"
+            Get-BwCalls | Should -BeNullOrEmpty
+            $state = Get-BwState
+            @($state.items).Count | Should -Be 2
+            $state.items[0].login.password | Should -BeExactly 'fictional-unrelated'
+            Assert-NoLeak $result
         }
 
         It 'rejects empty input <Label> before any write' -ForEach @(@{ Label = 'empty'; Value = '' }, @{ Label = 'whitespace'; Value = " `t " }) {
@@ -525,10 +540,20 @@ Describe 'Bitwarden scripts' {
         }
 
         It 'honours -ItemName before the command' {
-            New-FakeBw -Items @(New-LoginItem -Name 'other/KEY')
-            $result = Invoke-Script $Launcher @('-ItemName', 'other/KEY', $Python, $FakeChild, $ChildReport, '0')
+            New-FakeBw -Items @(New-LoginItem -Name 'foliochain/OTHER_KEY')
+            $result = Invoke-Script $Launcher @('-ItemName', 'foliochain/OTHER_KEY', $Python, $FakeChild, $ChildReport, '0')
             $result.ExitCode | Should -Be 0
             (Read-ChildReport).key | Should -BeExactly $FakeKey
+        }
+
+        It 'refuses an -ItemName outside foliochain/ before starting bw or the child' {
+            New-FakeBw -Items @(New-LoginItem -Name 'Gmail' -Password 'fictional-unrelated')
+            $result = Invoke-Script $Launcher @('-ItemName', 'Gmail', $Python, $FakeChild, $ChildReport, '0')
+            $result.ExitCode | Should -Not -Be 0
+            $result.Output | Should -BeLike "*'Gmail' is not allowed*"
+            Get-BwCalls | Should -BeNullOrEmpty
+            Test-Path $ChildReport | Should -BeFalse
+            Assert-NoLeak $result -Secrets @('fictional-unrelated')
         }
 
         It 'does not start the child when <Label>' -ForEach @(
@@ -733,7 +758,7 @@ Describe 'Bitwarden scripts' {
 
             It 'stops before listing when the item name cannot pass through bw.cmd' {
                 New-FakeBw -Shim
-                $result = Invoke-Script $SetKey @{ ItemName = 'R&D/KEY' }
+                $result = Invoke-Script $SetKey @{ ItemName = 'foliochain/R&D' }
                 $result.ExitCode | Should -Not -Be 0
                 $result.Output | Should -BeLike '*bw list was not started*bw.cmd*batch file*'
                 Get-BwCalls | Should -Be @('status', 'sync')

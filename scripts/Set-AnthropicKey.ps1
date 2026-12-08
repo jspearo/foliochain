@@ -11,7 +11,8 @@ Needs the Bitwarden CLI (bw) logged in once with bw login; a locked vault is unl
 When more than one item has the name, the script stops before any write unless -RemoveDuplicates is given.
 
 .PARAMETER ItemName
-Name of the Bitwarden item. Default: foliochain/ANTHROPIC_API_KEY.
+Name of the Bitwarden item. Default: foliochain/ANTHROPIC_API_KEY. It must start with foliochain/, so that no other
+vault item can be overwritten or trashed; anything else stops before bw is started.
 
 .PARAMETER RemoveDuplicates
 When more than one item has the name: list them (id and last change only), ask which one to keep, store the key in
@@ -69,6 +70,7 @@ function Select-ItemToKeep {
 
 $finished = $false
 try {
+    Assert-FoliochainItemName $ItemName
     $bw = Initialize-Bitwarden
 
     Write-Host 'Get a Claude API key at https://console.anthropic.com/settings/keys'

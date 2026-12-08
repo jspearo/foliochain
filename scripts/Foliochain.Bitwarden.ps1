@@ -12,6 +12,7 @@
 # - Error messages are fixed texts; they never include bw output or exception messages that could quote it.
 
 $script:DefaultItemName = 'foliochain/ANTHROPIC_API_KEY'
+$script:ItemNamePrefix = 'foliochain/'
 $script:BwLoginItemType = 1
 
 function New-FoliochainError {
@@ -96,6 +97,17 @@ function New-FoliochainStartInfo {
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new($(if ($env:ComSpec) { $env:ComSpec } else { 'cmd.exe' }))
     $startInfo.Arguments = "/d /v:off /s /c `"$line`""
     $startInfo
+}
+
+function Assert-FoliochainItemName {
+    # Only items named foliochain/<something> may be read, written or trashed, so that a mistyped -ItemName cannot
+    # overwrite the password of an unrelated vault item (or trash its namesakes). Case-sensitive, like the name match.
+    param([AllowEmptyString()][string]$ItemName)
+    if (-not $ItemName.StartsWith($script:ItemNamePrefix, [System.StringComparison]::Ordinal) -or
+        $ItemName.Length -le $script:ItemNamePrefix.Length) {
+        throw (New-FoliochainError ("Bitwarden item name '$ItemName' is not allowed; it must start with " +
+                "'$($script:ItemNamePrefix)' so that no other vault item is touched. Nothing was changed."))
+    }
 }
 
 function Resolve-Bw {
@@ -266,6 +278,7 @@ function Save-KeyItem {
         [Parameter(Mandatory)][string]$Key,
         [System.Collections.IDictionary]$Existing
     )
+    Assert-FoliochainItemName $ItemName
     if ($Existing) {
         $null = Get-ItemPassword -Item $Existing -What 'bw list items'
         $Existing['login']['password'] = $Key

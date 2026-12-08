@@ -33,6 +33,9 @@ interpret (anything other than letters, digits, spaces and `_ . , : / \ @ + = ~ 
    Bitwarden item 'foliochain/ANTHROPIC_API_KEY' created; the key was read back and matches.
    ```
 
+   Both scripts accept `-ItemName` for another item, but only names that start with `foliochain/`, so a typo cannot
+   overwrite or trash an unrelated vault item.
+
    If Bitwarden has more than one item with that name, both scripts stop without changing anything and point to
    `pwsh scripts/Set-AnthropicKey.ps1 -RemoveDuplicates`. That run lists the items (id and last change only), asks
    which one to keep, stores the key in it, moves the others to the Bitwarden trash and checks that one is left.

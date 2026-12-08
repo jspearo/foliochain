@@ -8,7 +8,8 @@ Usage: scripts/Invoke-Foliochain.ps1 [-ItemName <name>] <command> [args...]
 
 Reads the key from the password field of the Bitwarden Login item (default foliochain/ANTHROPIC_API_KEY) and starts
 <command> as a separate process whose environment is the caller's plus ANTHROPIC_API_KEY and minus BW_SESSION.
-Arguments after <command> pass through unchanged; -ItemName is recognised only before <command>. The launcher exits
+Arguments after <command> pass through unchanged; -ItemName is recognised only before <command> and must start with
+foliochain/. The launcher exits
 with the command's exit code. The calling session's environment is not changed, and the key is never printed,
 passed as a process argument or written to a file.
 A command that resolves to a batch file (.cmd/.bat) is started through cmd.exe and only with arguments that cmd.exe
@@ -71,6 +72,7 @@ function Start-WithKey {
 
 $finished = $false
 try {
+    Assert-FoliochainItemName $itemName
     $bw = Initialize-Bitwarden
     $item = Find-KeyItem -Bw $bw -ItemName $itemName
     if (-not $item) {
