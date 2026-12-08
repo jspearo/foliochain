@@ -39,6 +39,7 @@ _TOKEN_RE = re.compile(
     (?P<space>\s+)
   | (?P<line_comment>--[^\n]*)
   | (?P<block_comment>/\*.*?\*/)
+  | (?P<open_comment>/\*)
   | (?P<string>'(?:[^']|'')*')
   | (?P<quoted>"(?:[^"]|"")*"|\[[^\]]*\]|`(?:[^`]|``)*`)
   | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
@@ -77,6 +78,8 @@ def tokens(sql: str) -> list[_Token]:
         text = match.group()
         if kind in ("space", "line_comment", "block_comment"):
             continue
+        if kind == "open_comment":
+            raise SqlRefused("the statement has an unterminated comment")
         if kind == "param":
             raise SqlRefused("parameters are not allowed; write the values into the statement")
         if kind == "quoted":
