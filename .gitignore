@@ -1,0 +1,17 @@
+# secrets and local config: never in git
+.env
+.env.*
+!.env.example
+secrets/
+# runtime data
+data/
+*.sqlite3
+*.db
+# tooling caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
