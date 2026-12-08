@@ -7,6 +7,7 @@ replace it later.
 - Assignments: [docs/assignments/](docs/assignments/README.md)
 - Analysis and plan: [docs/analysis.md](docs/analysis.md)
 - Rules for agents: [AGENTS.md](AGENTS.md)
+- Task 1, a script with Claude tool use: [src/foliochain/task1/](src/foliochain/task1/README.md)
 
 The work is tracked in the issues of this repo; implementation runs through the `claude-agent` loop.
 
