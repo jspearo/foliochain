@@ -90,38 +90,8 @@ try {
         $existing = Find-KeyItem -Bw $bw -ItemName $ItemName
     }
 
-    if ($existing) {
-        $null = Get-ItemPassword -Item $existing -What 'bw list items'
-        $existing['login']['password'] = $key
-        $null = Invoke-BwChecked -Bw $bw -Arguments @('edit', 'item', $existing['id']) -StdIn (ConvertTo-BwPayload $existing) -What 'update the item'
-        $itemId = $existing['id']
-        $action = 'updated'
-    }
-    else {
-        $newItem = [ordered]@{
-            type = $script:BwLoginItemType
-            name = $ItemName
-            notes = $null
-            favorite = $false
-            fields = @()
-            login = [ordered]@{ uris = @(); username = $null; password = $key; totp = $null }
-            reprompt = 0
-            organizationId = $null
-            collectionIds = $null
-            folderId = $null
-        }
-        $created = Invoke-BwChecked -Bw $bw -Arguments @('create', 'item') -StdIn (ConvertTo-BwPayload $newItem) -What 'create the item'
-        $createdItem = ConvertFrom-BwJson -Text $created -What 'bw create item'
-        $itemId = if ($createdItem -is [System.Collections.IDictionary]) { $createdItem['id'] }
-        if ($itemId -isnot [string] -or -not $itemId) { throw (New-FoliochainError 'bw returned malformed output for bw create item.') }
-        $action = 'created'
-    }
-
-    $readback = Invoke-BwChecked -Bw $bw -Arguments @('get', 'item', $itemId) -What 'read the item back'
-    $stored = Get-ItemPassword -Item (ConvertFrom-BwJson -Text $readback -What 'bw get item') -What 'bw get item'
-    if ($stored -cne $key) {
-        throw (New-FoliochainError "The key read back from Bitwarden item '$ItemName' does not match the input. Run this script again.")
-    }
+    $saved = Save-KeyItem -Bw $bw -ItemName $ItemName -Key $key -Existing $existing
+    $itemId = $saved.Id
 
     # Duplicates go only after the kept item holds the key and was read back, so a failed cleanup never loses the
     # key; running with -RemoveDuplicates again finishes it.
@@ -136,7 +106,7 @@ try {
     }
 
     $removed = if ($duplicates.Count -gt 0) { " $($duplicates.Count) duplicate item(s) moved to the trash." }
-    Write-Host "Bitwarden item '$ItemName' $action; the key was read back and matches.$removed"
+    Write-Host "Bitwarden item '$ItemName' $($saved.Action); the key was read back and matches.$removed"
     $finished = $true
     exit 0
 }

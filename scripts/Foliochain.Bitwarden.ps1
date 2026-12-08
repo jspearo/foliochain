@@ -1,4 +1,4 @@
-# Shared helpers for Set-AnthropicKey.ps1 and Invoke-Foliochain.ps1. Dot-sourced, not run directly.
+# Shared helpers for Set-AnthropicKey.ps1, Invoke-Foliochain.ps1 and Test-FoliochainBitwarden.ps1. Dot-sourced, not run directly.
 #
 # Secret handling rules this file keeps:
 # - The calling session's environment is never changed: no $env: writes. A BW_SESSION obtained by unlocking and
@@ -254,4 +254,48 @@ function ConvertTo-BwPayload {
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Item)
     $json = $Item | ConvertTo-Json -Depth 50 -Compress
     [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json))
+}
+
+function Save-KeyItem {
+    # Stores $Key in the password field of $Existing (a Login item from bw list items) or, without it, of a new Login
+    # item named $ItemName, then reads the item back and compares. Returns @{ Id; Action = 'created' | 'updated' }.
+    param(
+        [Parameter(Mandatory)][hashtable]$Bw,
+        [Parameter(Mandatory)][string]$ItemName,
+        [Parameter(Mandatory)][string]$Key,
+        [System.Collections.IDictionary]$Existing
+    )
+    if ($Existing) {
+        $null = Get-ItemPassword -Item $Existing -What 'bw list items'
+        $Existing['login']['password'] = $Key
+        $null = Invoke-BwChecked -Bw $Bw -Arguments @('edit', 'item', $Existing['id']) -StdIn (ConvertTo-BwPayload $Existing) -What 'update the item'
+        $itemId = $Existing['id']
+        $action = 'updated'
+    }
+    else {
+        $newItem = [ordered]@{
+            type = $script:BwLoginItemType
+            name = $ItemName
+            notes = $null
+            favorite = $false
+            fields = @()
+            login = [ordered]@{ uris = @(); username = $null; password = $Key; totp = $null }
+            reprompt = 0
+            organizationId = $null
+            collectionIds = $null
+            folderId = $null
+        }
+        $created = Invoke-BwChecked -Bw $Bw -Arguments @('create', 'item') -StdIn (ConvertTo-BwPayload $newItem) -What 'create the item'
+        $createdItem = ConvertFrom-BwJson -Text $created -What 'bw create item'
+        $itemId = if ($createdItem -is [System.Collections.IDictionary]) { $createdItem['id'] }
+        if ($itemId -isnot [string] -or -not $itemId) { throw (New-FoliochainError 'bw returned malformed output for bw create item.') }
+        $action = 'created'
+    }
+
+    $readback = Invoke-BwChecked -Bw $Bw -Arguments @('get', 'item', $itemId) -What 'read the item back'
+    $stored = Get-ItemPassword -Item (ConvertFrom-BwJson -Text $readback -What 'bw get item') -What 'bw get item'
+    if ($stored -cne $Key) {
+        throw (New-FoliochainError "The key read back from Bitwarden item '$ItemName' does not match the input. Run this script again.")
+    }
+    @{ Id = $itemId; Action = $action }
 }

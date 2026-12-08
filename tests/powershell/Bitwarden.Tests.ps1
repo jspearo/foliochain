@@ -1,4 +1,4 @@
-# Pester 5 tests for scripts/Set-AnthropicKey.ps1 and scripts/Invoke-Foliochain.ps1.
+# Pester 5 tests for scripts/Set-AnthropicKey.ps1, scripts/Invoke-Foliochain.ps1 and scripts/Test-FoliochainBitwarden.ps1.
 # They use a fake bw (fake_bw.py), a fake child (fake_child.py) and fictional values only: no Bitwarden, no network.
 # Run alone: pwsh -NoProfile -Command "Invoke-Pester -Path tests/powershell"
 
@@ -6,6 +6,7 @@ BeforeAll {
     $script:Root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
     $script:SetKey = Join-Path $Root 'scripts/Set-AnthropicKey.ps1'
     $script:Launcher = Join-Path $Root 'scripts/Invoke-Foliochain.ps1'
+    $script:SelfTest = Join-Path $Root 'scripts/Test-FoliochainBitwarden.ps1'
     $script:FakeBw = Join-Path $PSScriptRoot 'fake_bw.py'
     $script:FakeChild = Join-Path $PSScriptRoot 'fake_child.py'
     $script:Python = if ($env:FOLIOCHAIN_TEST_PYTHON) { $env:FOLIOCHAIN_TEST_PYTHON } else {
@@ -593,6 +594,67 @@ Describe 'Bitwarden scripts' {
             Test-Path $ChildReport | Should -BeFalse
             $env:BW_SESSION | Should -BeExactly $CallerSession
             $env:ANTHROPIC_API_KEY | Should -BeNullOrEmpty
+            Assert-NoLeak $result
+        }
+    }
+    Describe 'Test-FoliochainBitwarden.ps1 (self-test against the vault)' {
+        BeforeAll { $script:SelfTestPrefix = 'sk-ant-fictional-selftest-' }
+
+        It 'unlocks, stores, updates, runs the real launcher and removes the test item' {
+            New-FakeBw -Status locked -Items @(New-LoginItem)
+            $result = Invoke-Script $SelfTest
+            $result.ExitCode | Should -Be 0
+            $result.Output | Should -BeLike '*foliochain self-test passed: bw (*, vault unlocked by bw unlock --raw)*moved to the trash.'
+            Assert-NoLeak $result -Secrets @($FakeKey, $FakeSession, $SelfTestPrefix)
+
+            $state = Get-BwState
+            @($state.items).Count | Should -Be 1 -Because 'the real key item is left alone'
+            $state.items[0].login.password | Should -BeExactly $FakeKey
+            @($state.trash).Count | Should -Be 1
+            $state.trash[0].name | Should -BeLike 'foliochain/selftest-*'
+            $state.trash[0].login.password | Should -BeLike "$SelfTestPrefix*"
+            $calls = @($state.calls | ForEach-Object { $_.args -join ' ' })
+            @($calls | Where-Object { $_ -eq 'unlock --raw' }).Count | Should -Be 1 -Because 'the launcher uses the session it is given'
+            @($calls | Where-Object { $_ -like 'create item*' }).Count | Should -Be 1
+            @($calls | Where-Object { $_ -like 'edit item*' }).Count | Should -Be 1
+            @($calls | Where-Object { $_ -like 'delete item*' }).Count | Should -Be 1
+            @($calls | Where-Object { $_ -like "*$ItemName*" }).Count | Should -Be 0 -Because 'the real key item is never read'
+            @($state.calls | Select-Object -Skip 2 | ForEach-Object { $_.session } | Select-Object -Unique) | Should -Be @($FakeSession)
+
+            $launcher = @($Started | Where-Object { $_.Arguments -contains $Launcher })
+            $launcher.Count | Should -Be 1
+            $launcher[0].Session | Should -BeExactly $FakeSession
+            $launcher[0].Key | Should -BeNullOrEmpty
+        }
+
+        It 'fails and still removes the test item when the readback does not match' {
+            New-FakeBw -Readback mismatch
+            $result = Invoke-Script $SelfTest
+            $result.ExitCode | Should -Not -Be 0
+            $result.Output | Should -BeLike '*does not match*'
+            $result.Output | Should -Not -BeLike '*self-test passed*'
+            $state = Get-BwState
+            @($state.items).Count | Should -Be 0
+            @($state.trash).Count | Should -Be 1
+            @($Started | Where-Object { $_.Arguments -contains $Launcher }).Count | Should -Be 0
+            Assert-NoLeak $result -Secrets @($FakeSession, $SelfTestPrefix)
+        }
+
+        It 'fails when the test item cannot be removed' {
+            New-FakeBw -Delete ignored
+            $result = Invoke-Script $SelfTest
+            $result.ExitCode | Should -Not -Be 0
+            $result.Output | Should -BeLike '*could not remove its test item*'
+            $result.Output | Should -Not -BeLike '*self-test passed*'
+            Assert-NoLeak $result -Secrets @($FakeSession, $SelfTestPrefix)
+        }
+
+        It 'stops before any write when the vault is not logged in' {
+            New-FakeBw -Status unauthenticated
+            $result = Invoke-Script $SelfTest
+            $result.ExitCode | Should -Not -Be 0
+            $result.Output | Should -BeLike '*bw login*'
+            Get-BwCalls | Should -Be @('status')
             Assert-NoLeak $result
         }
     }

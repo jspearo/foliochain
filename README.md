@@ -53,3 +53,21 @@ interpret (anything other than letters, digits, spaces and `_ . , : / \ @ + = ~ 
    The live runs use the same form, e.g. `pwsh scripts/Invoke-Foliochain.ps1 uv run python -m foliochain.task1 …`
    or `pwsh scripts/Invoke-Foliochain.ps1 docker compose up`. `FOLIOCHAIN_MODEL` selects another model (default
    `claude-sonnet-5-5`); see [.env.example](.env.example).
+
+**Check the Bitwarden setup** on a new machine, or after updating `bw` or PowerShell. This needs no API key and costs
+no API credit; the only prompt is `bw`'s master password prompt when the vault is locked:
+
+```powershell
+pwsh scripts/Test-FoliochainBitwarden.ps1
+```
+
+It uses a throw-away item `foliochain/selftest-<random>` with fictional keys and never reads or changes your key
+item. It stores and updates a key in that item, reads it back, runs the launcher with a child that checks it got that
+key and no `BW_SESSION`, and moves the item to the Bitwarden trash. On success you see one line (`bw.exe` or
+`batch file bw.cmd through cmd.exe`, and `already unlocked` when `BW_SESSION` was set):
+
+```text
+foliochain self-test passed: bw (bw.exe, vault unlocked by bw unlock --raw) stored, updated and read back a fictional key; the launcher passed it to its child without BW_SESSION and returned the child's exit code; the test item was moved to the trash.
+```
+
+Anything else ends with a `foliochain:` error message and a non-zero exit code.
