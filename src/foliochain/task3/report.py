@@ -13,10 +13,12 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from foliochain.task3 import tools as t
-from foliochain.task3.toolbox import ToolBox
+
+if TYPE_CHECKING:
+    from foliochain.task3.toolbox import ToolBox
 
 REPORT_SCHEMA = "foliochain.task3.report/1"
 _REVISION_RE = re.compile(r"report-([0-9]{3,})\.(md|json)")
