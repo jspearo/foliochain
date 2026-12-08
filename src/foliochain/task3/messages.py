@@ -79,14 +79,24 @@ def _header(message: EmailMessage, name: str) -> str | None:
     return text or None
 
 
+def _attachment_parts(part: EmailMessage) -> Iterator[EmailMessage]:
+    """The leaf attachments of a part, also inside nested multipart containers (e.g. ``multipart/signed`` around
+    ``multipart/mixed``); the body parts each container picks (text, html, alternative, related) are left out."""
+    for child in part.iter_attachments():
+        if child.get_content_maintype() == "multipart":
+            yield from _attachment_parts(child)
+        elif not child.is_multipart():
+            yield child
+
+
 def parse_message(data: bytes) -> ParsedMessage:
     """Headers (Message-ID, From, Subject, Date as found) and the attachments of one message."""
     message = email.message_from_bytes(data, policy=policy.default)
     assert isinstance(message, EmailMessage)
     attachments = []
-    for part in message.iter_attachments():
+    for part in _attachment_parts(message):
         payload = part.get_payload(decode=True)
-        if not isinstance(payload, bytes) or part.is_multipart():
+        if not isinstance(payload, bytes):
             continue
         attachments.append(Attachment(part.get_filename() or DEFAULT_ATTACHMENT_NAME, payload))
     return ParsedMessage(

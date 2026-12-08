@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from email.message import EmailMessage
 
 import pytest
 from task3_support import MONTH, db_bytes, eml, expected_config, pdf, sha, snapshot, symlink, write
 
+from foliochain.task3.messages import parse_message
 from foliochain.task3.tools import FolioTools
 from foliochain.task3.workspace import INDEX_DB, INDEX_DIR, ToolInputError
 
@@ -213,6 +215,39 @@ def test_attachment_names_are_neutralised(tmp_path):
     assert [a["attachment_name"] for a in result["messages"][0]["attachments"]] == names
     created = set(snapshot(tmp_path)) - set(before)
     assert {p for p in created if "/.foliochain" not in p} == {f"root/{MONTH}/inbox"} | {f"root/{p}" for p in saved}
+
+
+def signed_mail(attachments: list[tuple[str, bytes]]) -> bytes:
+    """A ``multipart/signed`` message whose signed body is a ``multipart/mixed`` with text and attachments."""
+    inner = EmailMessage()
+    inner.set_content("Hello,\nthe signed invoice is attached.\n")
+    for name, data in attachments:
+        inner.add_attachment(data, maintype="application", subtype="pdf", filename=name)
+    signature = EmailMessage()
+    signature.set_content(b"fictional signature", maintype="application", subtype="pkcs7-signature")
+    del inner["MIME-Version"], signature["MIME-Version"]
+    message = EmailMessage()
+    message["From"] = "Fiktivny Dodavatel <faktury@dodavatel.example>"
+    message["Subject"] = "Signed"
+    message["Message-ID"] = "<fictional-signed@example.invalid>"
+    message.set_type("multipart/signed")
+    message.set_param("protocol", "application/pkcs7-signature")
+    message.attach(inner)
+    message.attach(signature)
+    return message.as_bytes()
+
+
+def test_attachments_in_nested_multipart_containers_are_found(tmp_path):
+    data = signed_mail([("nested.pdf", pdf("nested"))])
+    parsed = parse_message(data)
+    assert ("nested.pdf", pdf("nested")) in [(a.filename, a.data) for a in parsed.attachments]
+    assert all(b"the signed invoice" not in a.data for a in parsed.attachments)
+
+    root = tmp_path / "root"
+    write(root / MONTH / "emails" / "signed.eml", data)
+    result = FolioTools(root).extract_email_attachments(f"{MONTH}/emails", f"{MONTH}/inbox", MONTH)
+    saved = {a["attachment_name"]: a["path"] for a in result["messages"][0]["attachments"]}
+    assert (root / saved["nested.pdf"]).read_bytes() == pdf("nested")
 
 
 def test_name_clashes_get_a_numeric_suffix(tmp_path):
