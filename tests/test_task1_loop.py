@@ -276,19 +276,51 @@ def test_server_rejected_key(verbose, capsys):
     assert FAKE_KEY not in out + err
 
 
-def test_other_api_errors_are_one_line(capsys):
+def status_error(cls, status, error_message):
     request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
-    body = {"type": "error", "error": {"type": "invalid_request_error", "message": "bad\nrequest"}}
-    error = anthropic.BadRequestError("Error code: 400", response=httpx2.Response(400, request=request), body=body)
+    body = {"type": "error", "error": {"type": "invalid_request_error", "message": error_message}}
+    return cls(f"Error code: {status} - {body}", response=httpx2.Response(status, request=request), body=body)
+
+
+def test_other_api_errors_are_one_line(capsys):
+    error = status_error(anthropic.BadRequestError, 400, "bad\nrequest")
     assert run(FakeClient([message("tool_use", VAT_CALL), error])) == 1
     err = capsys.readouterr().err
-    assert err.strip() == "python -m foliochain.task1: error: Claude API error 400 (invalid_request_error): bad request"
+    assert err.strip() == (
+        "python -m foliochain.task1: error: Claude API error 400 (BadRequestError): the API rejected the request"
+    )
 
 
 def test_connection_error_is_one_line(capsys):
     error = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
     assert run(FakeClient([error])) == 1
-    assert len(capsys.readouterr().err.strip().splitlines()) == 1
+    assert capsys.readouterr().err.strip() == (
+        "python -m foliochain.task1: error: cannot reach the Claude API (APIConnectionError); "
+        "check the network and try again"
+    )
+
+
+def _errors_echoing_the_key():
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    echo = f"invalid header x-api-key: {FAKE_KEY}"
+    return [
+        status_error(anthropic.BadRequestError, 400, echo),
+        status_error(anthropic.NotFoundError, 404, echo),
+        status_error(anthropic.InternalServerError, 503, echo),
+        anthropic.APIConnectionError(message=echo, request=request),
+        anthropic.APIError(echo, request, body={"error": {"message": echo}}),
+    ]
+
+
+@pytest.mark.parametrize("verbose", [[], ["--verbose"]])
+@pytest.mark.parametrize("error", _errors_echoing_the_key(), ids=lambda e: type(e).__name__)
+def test_api_error_messages_are_never_printed(error, verbose, capsys):
+    """An SDK or server message that echoes the key stays out of the output: the line is fixed text."""
+    assert FAKE_KEY in str(error)
+    assert run(FakeClient([message("tool_use", VAT_CALL), error]), *verbose) == 1
+    out, err = capsys.readouterr()
+    assert len(err.strip().splitlines()) == 1 and "Claude API" in err
+    assert FAKE_KEY not in out + err and "x-api-key" not in out + err
 
 
 def test_verbose_prints_raw_blocks_and_stop_reason_but_no_key(capsys):

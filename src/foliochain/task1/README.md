@@ -42,7 +42,8 @@ The model comes from `FOLIOCHAIN_MODEL` (default `claude-sonnet-5-5`).
 A successful run prints the question, each tool call and its result, the answer and the token count, and exits
 with 0. Anything else ends with a single `python -m foliochain.task1: error: …` line on stderr and a non-zero exit
 code: a missing key, a key the API rejects, a refusal, a cut-off answer, the iteration cap or an API error. The key
-never appears in the output.
+never appears in the output. An API error line names only the HTTP status and the error class, with a fixed hint; the
+API's own error message is not printed, because it could echo request data.
 
 ## Where the loop is
 

@@ -115,17 +115,34 @@ def load_month(manifest_path: Path | None, demo_dir: Path) -> tuple[Manifest, st
     return manifest, f"Demo month {manifest.month}: loaded from {manifest_path}"
 
 
+# A fixed hint per HTTP status for the error line; anything else gets only the status and the error class.
+_STATUS_HINTS = {
+    400: "the API rejected the request",
+    403: "the API key may not use this model or feature",
+    404: "check FOLIOCHAIN_MODEL",
+    413: "the request is too large",
+    429: "rate limited; try again later",
+    500: "the API failed; try again later",
+    529: "the API is overloaded; try again later",
+}
+
+
 def _api_error(exc: anthropic.APIError) -> str:
-    """One line about an SDK error. It never contains the key or request headers."""
+    """One line about an SDK error, built only from the error class and the HTTP status.
+
+    The SDK and server messages are left out: they may echo request data, and the key must never be printed.
+    """
     if isinstance(exc, anthropic.AuthenticationError):
         return (
             "the Claude API rejected the API key (HTTP 401); store a valid key with "
             "scripts/Set-AnthropicKey.ps1 and run through scripts/Invoke-Foliochain.ps1"
         )
     if isinstance(exc, anthropic.APIStatusError):
-        detail = f": {exc.api_message}" if exc.api_message else ""
-        return f"Claude API error {exc.status_code} ({exc.type or type(exc).__name__}){detail}"[:300]
-    return f"Claude API error ({type(exc).__name__}): {exc.message}"[:300]
+        hint = _STATUS_HINTS.get(exc.status_code)
+        return f"Claude API error {exc.status_code} ({type(exc).__name__}){f': {hint}' if hint else ''}"
+    if isinstance(exc, anthropic.APIConnectionError):
+        return f"cannot reach the Claude API ({type(exc).__name__}); check the network and try again"
+    return f"Claude API error ({type(exc).__name__})"
 
 
 def _dump(response: Any, verbose: bool) -> None:
