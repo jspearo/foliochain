@@ -1,6 +1,6 @@
 {
   "company": {
-    "address": "Fiktívna 16, 999 01 Nikde",
+    "address": "Fiktivna 16, 999 01 Nikde",
     "dic": "0000000001",
     "email": "faktury@testfirma.example",
     "iban": "SK00 0000 0000 0000 0000 0001",
@@ -136,7 +136,7 @@
       "file": "emails/mail-01.eml",
       "from": "faktury@alfa.example",
       "id": "mail-01",
-      "subject": "Faktúra A-001",
+      "subject": "Faktura A-001",
       "to": "uctovnictvo@testfirma.example"
     },
     {
@@ -147,7 +147,7 @@
       "file": "emails/mail-02.eml",
       "from": "faktury@alfa.example",
       "id": "mail-02",
-      "subject": "Faktúra A-002",
+      "subject": "Faktura A-002",
       "to": "uctovnictvo@testfirma.example"
     },
     {
@@ -158,7 +158,7 @@
       "file": "emails/mail-03.eml",
       "from": "faktury@beta.example",
       "id": "mail-03",
-      "subject": "Faktúra B-001",
+      "subject": "Faktura B-001",
       "to": "uctovnictvo@testfirma.example"
     },
     {
@@ -169,7 +169,7 @@
       "file": "emails/mail-04.eml",
       "from": "faktury@beta.example",
       "id": "mail-04",
-      "subject": "Faktúra B-002",
+      "subject": "Faktura B-002",
       "to": "uctovnictvo@testfirma.example"
     },
     {
@@ -180,7 +180,7 @@
       "file": "emails/mail-05.eml",
       "from": "faktury@alfa.example",
       "id": "mail-05",
-      "subject": "Faktúra A-001",
+      "subject": "Faktura A-001",
       "to": "uctovnictvo@testfirma.example"
     },
     {
@@ -191,7 +191,7 @@
       "file": "emails/mail-06.eml",
       "from": "faktury@gama.example",
       "id": "mail-06",
-      "subject": "Faktúra G-001",
+      "subject": "Faktura G-001",
       "to": "uctovnictvo@testfirma.example"
     }
   ],
@@ -224,7 +224,7 @@
   "seed": 1,
   "suppliers": [
     {
-      "address": "Fiktívna 18, 999 01 Nikde",
+      "address": "Fiktivna 18, 999 01 Nikde",
       "category": "office",
       "dic": "0000000001",
       "email": "faktury@alfa.example",
@@ -238,7 +238,7 @@
       "web": "https://alfa.example"
     },
     {
-      "address": "Fiktívna 19, 999 01 Nikde",
+      "address": "Fiktivna 19, 999 01 Nikde",
       "category": "food",
       "dic": "0000000001",
       "email": "faktury@beta.example",
@@ -247,12 +247,12 @@
       "ic_dph": "SK0000000001",
       "ico": "00000001",
       "id": "s-beta",
-      "name": "Beta Pekáreň s.r.o.",
+      "name": "Beta Pekaren s.r.o.",
       "vat_rate": "0.05",
       "web": "https://beta.example"
     },
     {
-      "address": "Fiktívna 18, 999 01 Nikde",
+      "address": "Fiktivna 18, 999 01 Nikde",
       "category": "service",
       "dic": "0000000001",
       "email": "faktury@gama.example",
