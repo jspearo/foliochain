@@ -1,0 +1,192 @@
+"""The SQLite document index of ``folio-tools`` at ``<root>/.foliochain/index.sqlite3``.
+
+A document's identity is the SHA-256 of its content. Month, classification and e-mail origins belong to the
+identity; ``locations`` holds the paths where the identity was last observed. Only list and extract create the
+index and identities; every other tool opens it read-only or fails when it does not exist.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import quote
+
+from foliochain.task3.workspace import INDEX_DB, INDEX_DIR, ToolInputError, Workspace
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS identities (
+    sha256 TEXT PRIMARY KEY,
+    month TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    extension TEXT NOT NULL,
+    classified INTEGER NOT NULL DEFAULT 0,
+    supplier_id TEXT,
+    document_type TEXT,
+    invoice_number TEXT,
+    issue_date TEXT,
+    net TEXT,
+    vat TEXT,
+    gross TEXT,
+    currency TEXT
+);
+CREATE TABLE IF NOT EXISTS locations (
+    path TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL REFERENCES identities(sha256)
+);
+CREATE INDEX IF NOT EXISTS locations_sha256 ON locations(sha256);
+CREATE TABLE IF NOT EXISTS origins (
+    id INTEGER PRIMARY KEY,
+    sha256 TEXT NOT NULL REFERENCES identities(sha256),
+    origin_key TEXT NOT NULL,
+    message_id TEXT,
+    sender TEXT,
+    subject TEXT,
+    date TEXT,
+    attachment_name TEXT NOT NULL,
+    UNIQUE (sha256, origin_key)
+);
+"""
+
+NO_INDEX = (
+    f"No document index exists yet in this working directory ({INDEX_DIR}/{INDEX_DB}). "
+    "List a month's documents or extract e-mail attachments first; those tools create the index."
+)
+
+
+def index_exists(workspace: Workspace) -> bool:
+    """Whether the index DB exists; refuses an index folder or DB that resolves outside the root."""
+    workspace.check_index_paths()
+    return workspace.db_path.is_file()
+
+
+@contextmanager
+def open_writable(workspace: Workspace, *, create: bool) -> Iterator[sqlite3.Connection]:
+    """A read-write connection in one transaction, committed on success and rolled back on error.
+
+    With ``create`` the index folder and DB are created when missing (list and extract only); without it a
+    missing index is the "no index yet" tool error and nothing is created.
+    """
+    if not index_exists(workspace):
+        if not create:
+            raise ToolInputError(NO_INDEX)
+        workspace.index_dir.mkdir(exist_ok=True)
+        workspace.check_index_paths()
+    conn = sqlite3.connect(workspace.db_path, isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in SCHEMA.split(";"):
+            if statement.strip():
+                conn.execute(statement)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        yield conn
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def open_read_only(workspace: Workspace) -> Iterator[sqlite3.Connection]:
+    """A connection that cannot write the DB file (``mode=ro``); a missing index is the "no index yet" error."""
+    if not index_exists(workspace):
+        raise ToolInputError(NO_INDEX)
+    uri = f"file:{quote(str(workspace.db_path))}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+    try:
+        conn.execute("PRAGMA temp_store = MEMORY")
+        yield conn
+    finally:
+        conn.close()
+
+
+# Writes (list, extract, move, record)
+
+
+def ensure_identity(conn: sqlite3.Connection, sha256: str, month: str, size: int, path: str) -> bool:
+    """Create the identity if it is new (with this month); return whether it was created."""
+    extension = Path(path).suffix.lower().lstrip(".")
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO identities (sha256, month, size, extension) VALUES (?, ?, ?, ?)",
+        (sha256, month, size, extension),
+    )
+    return cursor.rowcount == 1
+
+
+def set_location(conn: sqlite3.Connection, path: str, sha256: str) -> None:
+    """Point ``path`` at ``sha256``; a previous identity at that path loses the location and keeps its data."""
+    conn.execute(
+        "INSERT INTO locations (path, sha256) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256",
+        (path, sha256),
+    )
+
+
+def drop_location(conn: sqlite3.Connection, path: str) -> None:
+    conn.execute("DELETE FROM locations WHERE path = ?", (path,))
+
+
+def stored_locations(conn: sqlite3.Connection, sha256: str | None = None) -> list[tuple[str, str]]:
+    """``(path, sha256)`` of every stored location, or of one identity, sorted by path."""
+    if sha256 is None:
+        rows = conn.execute("SELECT path, sha256 FROM locations ORDER BY path")
+    else:
+        rows = conn.execute("SELECT path, sha256 FROM locations WHERE sha256 = ? ORDER BY path", (sha256,))
+    return [(path, digest) for path, digest in rows]
+
+
+def location_hash(conn: sqlite3.Connection, path: str) -> str | None:
+    row = conn.execute("SELECT sha256 FROM locations WHERE path = ?", (path,)).fetchone()
+    return None if row is None else row[0]
+
+
+def is_classified(conn: sqlite3.Connection, sha256: str) -> bool:
+    row = conn.execute("SELECT classified FROM identities WHERE sha256 = ?", (sha256,)).fetchone()
+    return bool(row and row[0])
+
+
+def reconcile_location(conn: sqlite3.Connection, workspace: Workspace, path: str, month: str) -> str | None:
+    """Bring one stored location up to date with the disk (list and extract only).
+
+    A missing file (or one that now leaves the root) drops the location; replaced content moves the location to
+    the identity of the new content, created with ``month`` if needed. Returns the current hash or ``None``.
+    """
+    current = workspace.hash_location(path)
+    if current is None:
+        drop_location(conn, path)
+        return None
+    if current != location_hash(conn, path):
+        resolved = workspace.contained(path)
+        ensure_identity(conn, current, month, resolved.stat().st_size if resolved else 0, path)
+        set_location(conn, path, current)
+    return current
+
+
+def add_origin(
+    conn: sqlite3.Connection,
+    sha256: str,
+    *,
+    message_id: str | None,
+    sender: str | None,
+    subject: str | None,
+    date: str | None,
+    attachment_name: str,
+) -> bool:
+    """Append an e-mail origin unless the same one is stored; return whether it was added."""
+    if message_id:
+        key = "\0".join(("message-id", message_id, attachment_name))
+    else:
+        key = "\0".join(("headers", sender or "", subject or "", date or "", attachment_name))
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO origins (sha256, origin_key, message_id, sender, subject, date, attachment_name) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (sha256, key, message_id, sender, subject, date, attachment_name),
+    )
+    return cursor.rowcount == 1
