@@ -257,6 +257,49 @@ def test_non_counted_documents_are_ignored_by_completeness_and_queries(root):
     assert len(all_rows["rows"]) == 3
 
 
+# The index schema of #8 before this issue (SCHEMA_VERSION 1), as it is on disk in an existing workdir.
+V1_SCHEMA = """
+CREATE TABLE identities (
+    sha256 TEXT PRIMARY KEY, month TEXT NOT NULL, size INTEGER NOT NULL, extension TEXT NOT NULL,
+    classified INTEGER NOT NULL DEFAULT 0, supplier_id TEXT, document_type TEXT, invoice_number TEXT,
+    issue_date TEXT, net TEXT, vat TEXT, gross TEXT, currency TEXT
+);
+CREATE TABLE locations (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL REFERENCES identities(sha256));
+CREATE INDEX locations_sha256 ON locations(sha256);
+CREATE TABLE origins (
+    id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL REFERENCES identities(sha256), origin_key TEXT NOT NULL,
+    message_id TEXT, sender TEXT, subject TEXT, date TEXT, attachment_name TEXT NOT NULL,
+    UNIQUE (sha256, origin_key)
+);
+PRAGMA user_version = 1;
+"""
+
+
+def test_read_only_tools_work_on_a_v1_index_and_a_write_upgrades_it(root):
+    invoice = pdf("v1-invoice")
+    write(root / MONTH / "invoice.pdf", invoice)
+    db_file(root).parent.mkdir(parents=True)
+    with sqlite3.connect(db_file(root)) as conn:
+        conn.executescript(V1_SCHEMA)
+        conn.execute("INSERT INTO identities (sha256, month, size, extension, classified, supplier_id) "
+                     "VALUES (?, ?, ?, 'pdf', 1, 'dodavatel-a')", (sha(invoice), MONTH, len(invoice)))  # fmt: skip
+        conn.execute("INSERT INTO locations VALUES (?, ?)", (f"{MONTH}/invoice.pdf", sha(invoice)))
+    before = db_file(root).read_bytes()
+    folio = FolioTools(root)
+    result = folio.check_completeness(MONTH)
+    assert result["present"] == ["dodavatel-a"] and result["missing"] == ["dodavatel-b"]
+    assert folio.query_index("SELECT path FROM locations")["rows"] == [{"path": f"{MONTH}/invoice.pdf"}]
+    assert folio.query_index("SELECT path FROM current_locations")["rows"] == [{"path": f"{MONTH}/invoice.pdf"}]
+    assert folio.query_index("SELECT doc_id FROM current_documents")["rows"] == []
+    with pytest.raises(ToolInputError, match="not a known document id"):
+        folio.read_document("0123456789abcdef")
+    assert db_file(root).read_bytes() == before  # reading never upgrades the schema
+    assert len(collect(folio)) == 3  # an authorized write applies V2 and keeps the V1 data
+    with sqlite3.connect(db_file(root)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (idx.SCHEMA_VERSION,)
+        assert conn.execute("SELECT count(*) FROM identities").fetchone() == (1,)
+
+
 def test_write_new_file_rename_folder_and_list_folder(root):
     folio = FolioTools(root)
     path = f"output/{MONTH}/reports/report-001.md"

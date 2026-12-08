@@ -586,8 +586,12 @@ class FolioTools:
                 [row for row in stored if _valid(ws, row[0], row[1])],
             )
             columns = ", ".join(idx.DOCUMENT_COLUMNS)
-            conn.execute(f"CREATE TEMP TABLE {CURRENT_DOCUMENTS} AS SELECT {columns} FROM documents WHERE 0")
-            documents = conn.execute(f"SELECT {columns} FROM documents WHERE counted = 1").fetchall()
+            if idx.has_documents(conn):
+                conn.execute(f"CREATE TEMP TABLE {CURRENT_DOCUMENTS} AS SELECT {columns} FROM documents WHERE 0")
+                documents = conn.execute(f"SELECT {columns} FROM documents WHERE counted = 1").fetchall()
+            else:  # a V1 index: no documents yet, the temporary table is empty
+                conn.execute(f"CREATE TEMP TABLE {CURRENT_DOCUMENTS} ({columns})")
+                documents = []
             path_at = idx.DOCUMENT_COLUMNS.index("path")
             sha_at = idx.DOCUMENT_COLUMNS.index("sha256")
             conn.executemany(

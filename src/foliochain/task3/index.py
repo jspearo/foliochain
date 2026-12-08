@@ -253,12 +253,25 @@ def add_origin(
 # Documents (one row per collected attachment, #9)
 
 
+def has_documents(conn: sqlite3.Connection) -> bool:
+    """Whether the index has the ``documents`` table: a V1 index (before #9) does not until a write upgrades it.
+
+    Read-only connections never upgrade the schema, so every reader of ``documents`` checks this first.
+    """
+    row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'documents'").fetchone()
+    return row is not None
+
+
 def document_row(conn: sqlite3.Connection, doc_id: str) -> dict[str, object] | None:
+    if not has_documents(conn):
+        return None
     row = conn.execute(f"SELECT {', '.join(DOCUMENT_COLUMNS)} FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
     return None if row is None else dict(zip(DOCUMENT_COLUMNS, row, strict=True))
 
 
 def month_documents(conn: sqlite3.Connection, month: str) -> list[dict[str, object]]:
+    if not has_documents(conn):
+        return []
     rows = conn.execute(
         f"SELECT {', '.join(DOCUMENT_COLUMNS)} FROM documents WHERE month = ? ORDER BY source_eml, attachment_position",
         (month,),

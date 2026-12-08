@@ -118,6 +118,8 @@ source_eml, attachment_position, attachment_name, media_type, path` (current pat
 decision_source` (`model` or `human`), `classified, document_type, supplier, document_number, issue_date, net,
 vat_rate, vat, total, currency`. `counted = 0` marks excluded and duplicate documents; `check_completeness` and the
 temporary table `current_documents` of `query_index` (counted rows whose file is current) ignore them.
+The table came with index schema version 2 and is created by the first writing tool; reading an older (version 1)
+index works unchanged, with no `documents` rows and an empty `current_documents`, and never upgrades it.
 
 `folio-tools` gained these tools for the graph (all confined to the workdir, none deletes a document or overwrites
 a file, and none writes into an input folder): `collect_email_documents`, `read_document`, `move_document_by_id`
