@@ -92,6 +92,48 @@ def test_document_tools_never_write_into_an_input_folder(root):
             folio.move_document_by_id(doc["doc_id"], bad)
 
 
+def test_links_to_an_input_folder_are_refused_as_destinations_and_move_sources(root):
+    folio = FolioTools(root)
+    doc = collect(folio)[0]
+    inputs = snapshot(root / MONTH)
+    (root / "alias").symlink_to(MONTH, target_is_directory=True)
+    (root / "output" / "deep").symlink_to(f"../{MONTH}/emails", target_is_directory=True)
+    for target in ("alias/x.pdf", "output/deep/x.pdf"):
+        for tool, args in (
+            (folio.move_document_by_id, (doc["doc_id"], target)),
+            (folio.copy_document_by_id, (doc["doc_id"], target)),
+            (folio.write_new_file, (target, "x")),
+            (folio.rename_folder, (TARGET, target)),
+        ):
+            with pytest.raises(ToolInputError, match="input folder"):
+                tool(*args)
+    with pytest.raises(ToolInputError, match="input folder"):
+        folio.collect_email_documents(MONTH, MONTH, "alias/extracted")
+    with pytest.raises(ToolInputError, match="input folder"):
+        folio.rename_folder("alias", "output/renamed")
+    assert snapshot(root / MONTH) == inputs
+
+    # An input folder that is itself a link protects its target folder too.
+    write(root / "data" / "keep.txt", b"input")
+    os.rename(root / MONTH, root / "data" / "month")
+    (root / MONTH).symlink_to("data/month", target_is_directory=True)
+    with pytest.raises(ToolInputError, match="input folder"):
+        folio.write_new_file("data/month/new.txt", "x")
+
+
+def test_a_move_never_takes_its_source_out_of_an_input_folder(root):
+    folio = FolioTools(root)
+    doc = collect(folio)[0]
+    with sqlite3.connect(db_file(root)) as conn:  # an indexed path that became an alias of the inputs
+        conn.execute("UPDATE documents SET path = ? WHERE doc_id = ?", ("alias/doc.pdf", doc["doc_id"]))
+    write(root / MONTH / "doc.pdf", SAME)
+    (root / "alias").symlink_to(MONTH, target_is_directory=True)
+    with pytest.raises(ToolInputError, match="input folder"):
+        folio.move_document_by_id(doc["doc_id"], f"output/{MONTH}/filed/doc.pdf")
+    assert (root / MONTH / "doc.pdf").read_bytes() == SAME
+    assert not (root / f"output/{MONTH}/filed/doc.pdf").exists()
+
+
 def test_read_document_checks_the_sha256(root):
     folio = FolioTools(root)
     doc = collect(folio)[1]

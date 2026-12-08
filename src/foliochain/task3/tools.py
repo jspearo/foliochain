@@ -693,6 +693,8 @@ class FolioTools:
                     raise ToolInputError(f"document {doc_id} is missing at {target} or its content changed")
                 return {"doc_id": doc_id, "old_path": source, "new_path": target, "status": "unchanged"}
             source_path, target_path = ws.root / source, ws.root / target
+            if self._in_input_folder(source):
+                raise ToolInputError(f"document {doc_id} at {source} is inside a month input folder; not moved")
             source_ok = not source_path.is_symlink() and ws.hash_location(source) == digest
             if os.path.lexists(target_path):
                 if target_path.is_symlink() or ws.hash_location(target) != digest:
@@ -836,11 +838,22 @@ class FolioTools:
     def _output_path(self, value: object, what: str) -> str:
         """A path argument of a writing document tool: checked like any path and never inside a month input folder."""
         relative = self.workspace.user_path(value, what)
-        if _INPUT_FOLDER_RE.fullmatch(relative.split("/", 1)[0]):
+        if self._in_input_folder(relative):
             raise ToolInputError(f"{what} {relative} is inside a month input folder, which is never changed")
         if relative == ".":
             raise ToolInputError(f"{what} must not be the working directory itself")
         return relative
+
+    def _in_input_folder(self, relative: str) -> bool:
+        """Whether a path is in a month input folder, by name or once links are resolved (an alias of one)."""
+        ws = self.workspace
+        if _INPUT_FOLDER_RE.fullmatch(relative.split("/", 1)[0]):
+            return True
+        resolved = (ws.root / relative).resolve()
+        if resolved != ws.root and _INPUT_FOLDER_RE.fullmatch(resolved.relative_to(ws.root).parts[0]):
+            return True
+        inputs = [(ws.root / e.name).resolve() for e in os.scandir(ws.root) if _INPUT_FOLDER_RE.fullmatch(e.name)]
+        return any(resolved.is_relative_to(folder) for folder in inputs)
 
     def _write_new(self, target: str, data: bytes) -> str:
         """Create ``target`` with ``data`` in one step (temporary file, then hard link); never onto other content."""
