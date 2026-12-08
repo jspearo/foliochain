@@ -146,7 +146,10 @@ def render_jpg(lines: Sequence[str], key: str) -> bytes:
     photo = Image.new("RGB", (paper.width + 90, paper.height + 90), (96, 78, 62))
     photo.paste(paper, (45 + rng.randint(-10, 10), 45 + rng.randint(-10, 10)), mask)
 
-    light = Image.linear_gradient("L").rotate(rng.uniform(0, 360)).resize(photo.size)
+    # Light falls from a random side; the crop keeps only the part of the rotated gradient without corners.
+    gradient = Image.linear_gradient("L").resize((512, 512))
+    light = gradient.rotate(rng.uniform(0, 360), resample=Image.Resampling.BILINEAR).crop((128, 128, 384, 384))
+    light = light.resize(photo.size)
     light = light.point(lambda v: 185 + v * 70 // 255)
     photo = ImageChops.multiply(photo, Image.merge("RGB", (light, light, light)))
     noise = Image.frombytes("L", photo.size, rng.randbytes(photo.width * photo.height))

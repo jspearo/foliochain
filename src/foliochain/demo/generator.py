@@ -10,7 +10,7 @@ import calendar
 import hashlib
 import random
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from importlib import resources
@@ -87,9 +87,7 @@ class _PartySpec:
         )
 
     def supplier(self, *, expected: bool) -> Supplier:
-        return Supplier(
-            **vars(self.party()), category=self.category, vat_rate=self.vat_rate, expected=expected
-        )
+        return Supplier(**vars(self.party()), category=self.category, vat_rate=self.vat_rate, expected=expected)
 
 
 COMPANY = _PartySpec(
@@ -277,10 +275,10 @@ class _Planner:
 def _email_text(mail: _Mail, month: str) -> tuple[str, str]:
     name, web = mail.spec.name, f"https://www.{mail.spec.domain}"
     if mail.kind == "newsletter":
-        subject = f"{name}: news for {month}"
+        subject = f"{name}: news for {_ENGLISH_MONTHS[int(month[5:])]} {month[:4]}"
         body = (
-            "Hello,\n\nthank you for being our customer. This month we have extended our support hours "
-            f"and updated our price list on {web}.\nThis message contains no invoice.\n\n"
+            "Hello,\n\nthank you for being our customer. This month we have extended\n"
+            f"our support hours and updated our price list:\n{web}/prices\n\nThis message contains no invoice.\n\n"
             f"Unsubscribe: {web}/unsubscribe\n\n{name}\n"
         )
         return subject, body
@@ -436,7 +434,9 @@ def ensure_month_status(month: str, out_dir: str | Path, seed: int = DEFAULT_SEE
         )
     absent = [name for name in manifest.files() if not (out / name).is_file()]
     if absent:
-        raise DemoMonthError(f"{out} is an incomplete demo month: {len(absent)} listed file(s) missing, e.g. {absent[0]}")
+        raise DemoMonthError(
+            f"{out} is an incomplete demo month: {len(absent)} listed file(s) missing ({absent[0]}, ...)"
+        )
     return manifest, False
 
 
@@ -450,14 +450,16 @@ def ensure_month(month: str, out_dir: str | Path, seed: int = DEFAULT_SEED) -> M
 
 def planted_exceptions(manifest: Manifest) -> list[str]:
     """One human-readable line per planted exception."""
-    lines = [f"missing: expected supplier {sid} ({manifest.supplier(sid).name}) sent no invoice" for sid in manifest.missing]
+    lines = [
+        f"missing: expected supplier {sid} ({manifest.supplier(sid).name}) sent no invoice" for sid in manifest.missing
+    ]
     for doc in manifest.documents:
         name = manifest.supplier(doc.supplier_id).name
         for exception in doc.exceptions:
             if exception == DUPLICATE:
                 detail = f"is a second copy of {doc.duplicate_of} (invoice {doc.invoice_number} from {name})"
             elif exception == WRONG_VAT:
-                detail = f"states VAT {doc.vat} {doc.currency}, expected {doc.expected_vat} (invoice {doc.invoice_number})"
+                detail = f"states VAT {doc.vat}, expected {doc.expected_vat} (invoice {doc.invoice_number})"
             else:
                 detail = f"comes from {name}, which is not an expected supplier (invoice {doc.invoice_number})"
             lines.append(f"{exception}: {doc.id} {detail}")
