@@ -17,7 +17,7 @@ def _digits(key: str, label: str, count: int) -> str:
 
 
 def ico_check_digit(first7: str) -> int:
-    """The IČO mod-11 check digit: (11 − Σ(weights 8…2 × digits) mod 11) mod 10."""
+    """The ICO mod-11 check digit: (11 − Σ(weights 8…2 × digits) mod 11) mod 10."""
     total = sum(w * int(d) for w, d in zip(ICO_WEIGHTS, first7, strict=True))
     return (11 - total % 11) % 10
 
