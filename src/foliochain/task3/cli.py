@@ -148,9 +148,12 @@ async def _run_graph(month: str, workdir: Path, factory: ModelFactory, toolbox_f
             app = g.build_graph(g.GraphDeps(tools, factory)).compile(checkpointer=saver)
             snapshot = await app.aget_state(config)
             payload: Any
-            if not snapshot.values:
-                payload = g.initial_state(str(workdir), month)
+            if not snapshot.values or (not snapshot.next and "order" not in snapshot.values):
+                payload = g.initial_state(str(workdir), month)  # nothing collected yet: start (again)
             elif not snapshot.next:
+                if not snapshot.values.get("report"):
+                    io.error("the checkpoint has no pending step and no report; move .foliochain/ aside to restart")
+                    return EXIT_FAILED
                 return _finished(io, snapshot.values, reports_dir, workdir, already=True)
             elif snapshot.interrupts:
                 answer = _answer_gate(io, snapshot.interrupts[0].value)
@@ -162,7 +165,7 @@ async def _run_graph(month: str, workdir: Path, factory: ModelFactory, toolbox_f
                 payload = None
             while True:
                 try:
-                    await app.ainvoke(payload, config)
+                    await app.ainvoke(payload, config, durability="sync")  # every step on disk before the next
                 except Exception as exc:  # any step failure: report it, keep the checkpoint, exit 4
                     return await _failed(io, app, config, tools, exc)
                 snapshot = await app.aget_state(config)

@@ -45,6 +45,12 @@ from foliochain.task3.workspace import INDEX_DB, INDEX_DIR
 OUT = f"output/{MONTH}"
 
 
+@pytest.fixture(autouse=True)
+def no_api_key(monkeypatch):
+    """The graph tests run without an API key; only the fake model is used."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+
 # Helpers
 
 
@@ -342,6 +348,7 @@ def test_partial_decisions_are_kept_and_only_the_rest_is_asked(tmp_path):
     code, out, err = run_cli(tmp_path, model, classify_lines(fields(number="A-1")), demo=False)
     assert code == 3 and "unclear_gate gate is pending" in err
     assert "Unclear documents (2 to decide)" in out
+    assert len(list((tmp_path / OUT / "_todecide").iterdir())) == 2
     code, out, err = run_cli(tmp_path, model, "exclude\napprove\n", demo=False)
     assert code == 0, err
     assert "Unclear documents (1 to decide)" in out
@@ -576,6 +583,17 @@ def test_resume_after_a_failure_mid_classification(tmp_path, uninterrupted):
     report = latest_json(tmp_path)
     assert report["revision"] == 2
     assert comparable(report) == comparable(uninterrupted)
+
+
+def test_ctrl_c_during_the_graph_keeps_the_checkpoint(tmp_path, uninterrupted):
+    first = FakeVisionModel(answers=demo_answers(), fail_at_call=4, fail_with=KeyboardInterrupt)
+    code, _, err = run_cli(tmp_path, first, "approve\n")
+    assert code == 130 and "checkpoint is kept" in err
+    second = FakeVisionModel(answers=demo_answers())
+    code, _, err = run_cli(tmp_path, second, "approve\n")
+    assert code == 0, err
+    assert len(second.calls) == len(demo_manifest().documents) - 3
+    assert comparable(latest_json(tmp_path)) == comparable(uninterrupted)
 
 
 def test_resume_after_a_failure_right_after_a_filing_move(tmp_path, monkeypatch, uninterrupted):

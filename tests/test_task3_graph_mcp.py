@@ -23,6 +23,7 @@ def _no_filesystem_server(*args, **kwargs):
 
 
 def test_month_through_the_folio_tools_subprocess(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     empty_bin = tmp_path / "bin"
     empty_bin.mkdir()
     monkeypatch.setenv("PATH", str(empty_bin))  # no npx, no node; folio-tools runs with sys.executable

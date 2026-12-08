@@ -8,6 +8,7 @@ replace it later.
 - Analysis and plan: [docs/analysis.md](docs/analysis.md)
 - Rules for agents: [AGENTS.md](AGENTS.md)
 - Task 1, a script with Claude tool use: [src/foliochain/task1/](src/foliochain/task1/README.md)
+- Task 3, the monthly processing graph (LangGraph, MCP tools): [src/foliochain/task3/](src/foliochain/task3/README.md)
 
 The work is tracked in the issues of this repo; implementation runs through the `claude-agent` loop.
 
