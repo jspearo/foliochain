@@ -74,3 +74,37 @@ foliochain self-test passed: bw (bw.exe, vault unlocked by bw unlock --raw) stor
 ```
 
 Anything else ends with a `foliochain:` error message and a non-zero exit code.
+
+## Demo month
+
+All tasks work on one **fictional** accounting month: invoices (PDF and photographed-receipt JPG), the `.eml`
+e-mails that carry them, the expected monthly suppliers and a `manifest.json` with the ground truth, including
+planted exceptions (a missing supplier, a duplicate invoice, a wrong VAT amount and an unexpected supplier). The same
+month and seed always give byte-identical files. Every name, address, identifier and amount is made up: IČO, DIČ and
+IBAN deliberately fail their checksums, and all e-mail addresses and URLs use the reserved `.example` domain.
+
+Tasks generate the month themselves through the Python API, so nobody has to run anything first:
+
+```python
+from foliochain.demo import ensure_month
+
+manifest = ensure_month("2026-11", "data/demo/2026-11")  # generates it, or reuses a matching complete month
+```
+
+`generate_month` writes into an empty or new directory, `load_manifest` reads a generated month into typed objects
+(`Decimal` amounts, `datetime.date` dates). For developers, `uv run python -m foliochain.demo --month 2026-11`
+does the same as `ensure_month` and prints a summary; the output goes to `data/demo/<month>/` (git-ignored, never
+committed), `--out` and `--seed` override the directory and the seed.
+
+`manifest.json` (sorted keys, amounts as decimal strings) has these top-level keys:
+
+- `month`, `seed`, `schema_version`, and `expected_suppliers_file` (the copied `expected-monthly.yaml`);
+- `company`: the buyer on every document; `suppliers`: every supplier that appears, with `expected: true/false`;
+- `documents`: one entry per document file (supplier, invoice number, dates, net, VAT rate, VAT, gross, the e-mail
+  that carries it, `exceptions`, `duplicate_of`, and `expected_vat` on a `wrong_vat` document);
+- `emails`: each `.eml` with from, to, subject, date and the attached document ids (empty for a newsletter);
+- `missing`: expected suppliers without an invoice;
+- `totals` and `expected_totals`: net, VAT and gross, overall and per VAT rate, without duplicates.
+
+`totals` sum the amounts **stated** on the documents (including the planted wrong VAT), for reporting invoice totals;
+`expected_totals` use the VAT recomputed as net × rate rounded half-up, for checking a VAT calculation.
