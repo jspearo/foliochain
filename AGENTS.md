@@ -24,7 +24,17 @@ uv run python -m pytest -q       # tests never call the Claude API or the networ
 pytest also runs the Pester 5 suite in `tests/powershell` through `pwsh` (skipped locally without pwsh or Pester 5,
 a failure when `CI=true`); run it alone with `pwsh -NoProfile -Command "Invoke-Pester -Path tests/powershell"`.
 
-Task 2 (LangFlow) adds a flow load check; the issue that introduces it adds the command here and to CI.
+Task 2 (`task2/`, Postgres + LangFlow) also has checks that need Docker on Linux; CI job `task2` runs them:
+
+```bash
+uv run python -m foliochain.task2.seed check     # committed task2/db/seed.sql equals fresh output (also in pytest)
+pwsh -NoProfile -Command "Invoke-Pester -Path tests/powershell/Stack.Tests.ps1"   # stack.ps1, fake bw + docker
+uv run python -m foliochain.task2.dbcheck        # throw-away Postgres checked against the manifest (Docker)
+FOLIOCHAIN_DOCKER_TESTS=1 uv run python -m pytest -q tests/test_task2_docker.py  # stack.ps1 up/stop/up/reset (Docker)
+```
+
+The DB check and the integration test pull the pinned images and use their own Compose projects; they never touch
+the fixed-name `foliochain` stack. The LangFlow flow load check comes with #7, which adds its command here and to CI.
 
 CI (`.github/workflows/ci.yml`) runs the same; a PR without green CI is not merged.
 

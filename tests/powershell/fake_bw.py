@@ -60,13 +60,16 @@ def run(state, args, stdin, session):
         return 1, ""
 
     if command == "sync":
+        state["synced"] = True
         return 0, "Syncing complete.\n"
 
     if command == "list items":
         if state.get("list_output") is not None:
             return 0, state["list_output"]
         search = args[args.index("--search") + 1].lower()
-        return 0, json.dumps([i for i in state["items"] if search in i["name"].lower()])
+        # stale_items: what a stale local cache lists until the first sync (then the real items).
+        items = state["items"] if state.get("synced") or state.get("stale_items") is None else state["stale_items"]
+        return 0, json.dumps([i for i in items if search in i["name"].lower()])
 
     if command == "create item":
         item = json.loads(base64.b64decode(stdin))
