@@ -189,7 +189,6 @@ class _Invoice:
     delivery: date
     due: date
     net: Decimal
-    item: str
     fmt: str = "pdf"
     wrong_vat: bool = False
 
@@ -212,7 +211,7 @@ class _Planner:
     def day(self, number: int) -> date:
         return date(self.year, self.mon, number)
 
-    def invoice(self, spec: _PartySpec, item: str) -> _Invoice:
+    def invoice(self, spec: _PartySpec) -> _Invoice:
         rng = self.rng
         issue = self.day(rng.randint(1, self.last_day))
         low, high = int(spec.net_min * 100), int(spec.net_max * 100)
@@ -223,7 +222,6 @@ class _Planner:
             delivery=issue - timedelta(days=rng.randint(0, min(issue.day - 1, 6))),
             due=issue + timedelta(days=rng.choice((7, 10, 14, 14, 21, 30))),
             net=Decimal(rng.randint(low, high)) / 100,
-            item=item,
         )
 
     def move_to_month_end(self, invoice: _Invoice) -> None:
@@ -249,13 +247,12 @@ class _Planner:
         wrong_vat, duplicated, double, *rest = rng.sample(present, len(present))
         jpg = rest[:JPG_COUNT]
         unexpected = rng.choice(UNEXPECTED_SUPPLIERS)
-        period = f"{_ENGLISH_MONTHS[self.mon]} {self.year}"
 
         mails: list[_Mail] = []
         for spec in [*present, unexpected]:
-            invoices = [self.invoice(spec, f"{spec.category.capitalize()}, {period}")]
+            invoices = [self.invoice(spec)]
             if spec is double:
-                extra = self.invoice(spec, f"{spec.category.capitalize()}, one-off extra service")
+                extra = self.invoice(spec)
                 extra.number = f"{invoices[0].number[:-4]}{(int(invoices[0].number[-4:]) % 9999) + 1:04d}"
                 invoices.append(extra)
             invoices[0].fmt = "jpg" if spec in jpg else "pdf"
@@ -295,6 +292,30 @@ def _email_text(mail: _Mail, month: str) -> tuple[str, str]:
     return subject, f"Hello,\n\n{intro}\nPayment details are on the invoice.\n\nKind regards\n{name}\n{web}\n"
 
 
+def _item(category: str, month: str, extra: bool) -> str:
+    year, mon = parse_month(month)
+    return f"{category.capitalize()}, {'one-off extra service' if extra else f'{_ENGLISH_MONTHS[mon]} {year}'}"
+
+
+def document_lines(manifest: Manifest, doc: Document) -> list[str]:
+    """The text lines a document is rendered from: receipt lines for a JPG, invoice lines for a PDF."""
+    original = doc if doc.duplicate_of is None else manifest.document(doc.duplicate_of)
+    email = next(e for e in manifest.emails if e.file == original.email)
+    supplier = manifest.supplier(doc.supplier_id)
+    item = _item(supplier.category, manifest.month, extra=email.documents.index(original.id) > 0)
+    lines = receipt_lines if doc.format == "jpg" else invoice_lines
+    return lines(original, supplier, manifest.company, item)
+
+
+def render_document(manifest: Manifest, doc: Document) -> bytes:
+    """The bytes of a document file; a duplicate renders exactly as its first copy."""
+    original_id = doc.id if doc.duplicate_of is None else doc.duplicate_of
+    lines = document_lines(manifest, doc)
+    if doc.format == "jpg":
+        return render_jpg(lines, f"{manifest.month}:{manifest.seed}:{original_id}")
+    return render_pdf(lines)
+
+
 def build_month(month: str, seed: int = DEFAULT_SEED) -> tuple[Manifest, dict[str, bytes]]:
     """Plan and render a month in memory: the manifest and every file (relative path → bytes)."""
     planner = _Planner(month, seed)
@@ -304,16 +325,13 @@ def build_month(month: str, seed: int = DEFAULT_SEED) -> tuple[Manifest, dict[st
     company = COMPANY.party()
     suppliers = [spec.supplier(expected=True) for spec in expected]
     suppliers.append(unexpected.supplier(expected=False))
-    by_id = {s.id: s for s in suppliers}
 
-    files: dict[str, bytes] = {EXPECTED_SUPPLIERS_FILE: expected_raw}
     documents: list[Document] = []
-    emails: list[Email] = []
+    emails: list[tuple[Email, _Mail, str]] = []
     first_copy: dict[int, Document] = {}
     for mail_number, mail in enumerate(mails, start=1):
         mail_id = f"email-{mail_number:02d}"
         mail_file = f"emails/{mail_id}-{mail.spec.id}.eml"
-        attachments: list[Attachment] = []
         doc_ids: list[str] = []
         for invoice in mail.invoices:
             doc_id = f"doc-{len(documents) + 1:02d}"
@@ -322,14 +340,13 @@ def build_month(month: str, seed: int = DEFAULT_SEED) -> tuple[Manifest, dict[st
             vat = vat_half_up(invoice.net, _OUTDATED_RATE[rate]) if invoice.wrong_vat else correct
             if invoice.wrong_vat and vat == correct:
                 raise AssertionError(f"planted wrong VAT equals the correct VAT on {invoice.number}")
-            exceptions: list[str] = []
-            if invoice.wrong_vat:
-                exceptions.append(WRONG_VAT)
-            if invoice.spec is unexpected:
-                exceptions.append(UNEXPECTED_SUPPLIER)
             original = first_copy.get(id(invoice))
             if original is not None:
                 exceptions = [DUPLICATE]
+            else:
+                exceptions = [WRONG_VAT] if invoice.wrong_vat else []
+                if invoice.spec is unexpected:
+                    exceptions.append(UNEXPECTED_SUPPLIER)
             doc = Document(
                 id=doc_id,
                 file=f"documents/{doc_id}-{invoice.spec.id}.{invoice.fmt}",
@@ -349,35 +366,12 @@ def build_month(month: str, seed: int = DEFAULT_SEED) -> tuple[Manifest, dict[st
                 duplicate_of=None if original is None else original.id,
                 expected_vat=correct if invoice.wrong_vat else None,
             )
-            if original is None:
-                first_copy[id(invoice)] = doc
-                supplier = by_id[doc.supplier_id]
-                if invoice.fmt == "jpg":
-                    data = render_jpg(receipt_lines(doc, supplier, company, invoice.item), f"{month}:{seed}:{doc_id}")
-                else:
-                    data = render_pdf(invoice_lines(doc, supplier, company, invoice.item))
-            else:
-                data = files[original.file]
-            files[doc.file] = data
+            first_copy.setdefault(id(invoice), doc)
             documents.append(doc)
             doc_ids.append(doc_id)
-            kind = "photo" if invoice.fmt == "jpg" else "invoice"
-            content_type = "image/jpeg" if invoice.fmt == "jpg" else "application/pdf"
-            attachments.append(Attachment(f"{kind}-{invoice.number}.{invoice.fmt}", data, content_type))
-
         subject, body = _email_text(mail, month)
-        token = hashlib.sha256(f"{month}:{seed}:{mail_id}".encode()).hexdigest()[:16]
-        files[mail_file] = render_eml(
-            sender=mail.spec.party(),
-            recipient=company,
-            subject=subject,
-            sent=mail.sent,
-            message_id=f"<{month}.{mail_id}.{token}@mail.{mail.spec.domain}>",
-            body=body,
-            attachments=attachments,
-            boundary=f"=_foliochain_{token}",
-        )
-        emails.append(Email(mail_id, mail_file, mail.spec.email, company.email, subject, mail.sent, tuple(doc_ids)))
+        email = Email(mail_id, mail_file, mail.spec.email, company.email, subject, mail.sent, tuple(doc_ids))
+        emails.append((email, mail, body))
 
     manifest = Manifest(
         month=month,
@@ -387,11 +381,33 @@ def build_month(month: str, seed: int = DEFAULT_SEED) -> tuple[Manifest, dict[st
         company=company,
         suppliers=tuple(suppliers),
         documents=tuple(documents),
-        emails=tuple(emails),
+        emails=tuple(email for email, _, _ in emails),
         missing=(missing.id,),
         totals=Totals.of(documents, stated=True),
         expected_totals=Totals.of(documents, stated=False),
     )
+
+    files: dict[str, bytes] = {EXPECTED_SUPPLIERS_FILE: expected_raw}
+    for doc in documents:
+        files[doc.file] = (
+            files[manifest.document(doc.duplicate_of).file] if doc.duplicate_of else render_document(manifest, doc)
+        )
+    for email, mail, body in emails:
+        token = hashlib.sha256(f"{month}:{seed}:{email.id}".encode()).hexdigest()[:16]
+        attachments = []
+        for doc in map(manifest.document, email.documents):
+            kind, content_type = ("photo", "image/jpeg") if doc.format == "jpg" else ("invoice", "application/pdf")
+            attachments.append(Attachment(f"{kind}-{doc.invoice_number}.{doc.format}", files[doc.file], content_type))
+        files[email.file] = render_eml(
+            sender=mail.spec.party(),
+            recipient=company,
+            subject=email.subject,
+            sent=email.date,
+            message_id=f"<{month}.{email.id}.{token}@mail.{mail.spec.domain}>",
+            body=body,
+            attachments=attachments,
+            boundary=f"=_foliochain_{token}",
+        )
     files[MANIFEST_FILE] = manifest.to_bytes()
     return manifest, files
 

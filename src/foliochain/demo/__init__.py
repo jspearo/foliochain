@@ -11,11 +11,13 @@ from foliochain.demo.generator import (
     DemoMonthError,
     InvalidMonthError,
     build_month,
+    document_lines,
     ensure_month,
     ensure_month_status,
     generate_month,
     parse_month,
     planted_exceptions,
+    render_document,
 )
 from foliochain.demo.model import (
     SCHEMA_VERSION,
@@ -43,10 +45,12 @@ __all__ = [
     "Supplier",
     "Totals",
     "build_month",
+    "document_lines",
     "ensure_month",
     "ensure_month_status",
     "generate_month",
     "load_manifest",
     "parse_month",
     "planted_exceptions",
+    "render_document",
 ]
