@@ -474,6 +474,30 @@ def test_a_document_that_tries_to_instruct_the_model_changes_nothing(tmp_path):
 # Duplicates
 
 
+def test_index_csv_escapes_formulas_from_untrusted_inputs(tmp_path):
+    data = pdf("formula")
+    supplier, number = '=HYPERLINK("http://example.invalid","x")', "@SUM(1+1)"
+    fixture_month(tmp_path, {"1.eml": [("=1+1.pdf", data)]})
+    model = FakeVisionModel(answers={sha(data): fields(supplier=supplier, number=number)})
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=False)
+    assert code == 0, err
+    rows = list(csv.DictReader(io.StringIO((tmp_path / OUT / "package" / "index.csv").read_text())))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["original_attachment"] == "'=1+1.pdf"
+    assert row["supplier"] == f"'{supplier}" and row["number"] == f"'{number}"
+    assert row["total"] == "12.30" and not row["new_name"].startswith(g.FORMULA_PREFIXES)
+    (doc,) = latest_json(tmp_path)["documents"]  # the state and the report keep the original values
+    assert (doc["attachment_name"], doc["supplier"], doc["document_number"]) == ("=1+1.pdf", supplier, number)
+
+
+def test_spreadsheet_text_prefixes_only_formula_leading_cells():
+    for value in ("=1", "+1", "-1", "@A1", "\tx", "\rx"):
+        assert g.spreadsheet_text(value) == f"'{value}"
+    for value in ("", "a=1", "invoice", "'quoted"):
+        assert g.spreadsheet_text(value) == value
+
+
 def _byte_duplicates(workdir: Path) -> FakeVisionModel:
     same, other = pdf("same"), pdf("other")
     fixture_month(workdir, {"a.eml": [("inv.pdf", same)], "b.eml": [("again.pdf", same), ("o.pdf", other)]})

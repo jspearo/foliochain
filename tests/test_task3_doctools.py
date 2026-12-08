@@ -77,6 +77,14 @@ def test_collect_gives_identical_attachments_separate_ids_paths_and_rows(root):
     assert snapshot(root / MONTH) == inputs
 
 
+def test_collect_matches_the_eml_extension_in_any_case(root):
+    write(root / MONTH / "emails" / "c-upper.EML", eml(subject="Upper", attachments=[("u.pdf", pdf("upper"))]))
+    write(root / MONTH / "emails" / "d-mixed.Eml", eml(subject="Mixed", attachments=[("m.pdf", pdf("mixed"))]))
+    docs = collect(FolioTools(root))
+    assert [d["source_eml"] for d in docs][-2:] == [f"{MONTH}/emails/c-upper.EML", f"{MONTH}/emails/d-mixed.Eml"]
+    assert len(rows(root)) == 5
+
+
 def test_document_tools_never_write_into_an_input_folder(root):
     folio = FolioTools(root)
     doc = collect(folio)[0]
@@ -194,6 +202,43 @@ def test_move_retry_after_a_crash_between_link_and_unlink(root):
     result = folio.move_document_by_id(doc["doc_id"], f"output/{MONTH}/filed/a.pdf")
     assert result["status"] == "completed"
     assert not (root / doc["path"]).exists() and target.read_bytes() == SAME
+
+
+def test_a_move_through_a_folder_alias_of_its_source_keeps_the_document(root):
+    folio = FolioTools(root)
+    doc = collect(folio)[0]
+    source = root / doc["path"]
+    alias = root / f"output/{MONTH}/filed"
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    alias.symlink_to(source.parent, target_is_directory=True)  # filed/ is the document's own folder
+    target = f"output/{MONTH}/filed/{source.name}"
+    for _ in range(2):  # the retry finds the index already at the target
+        assert folio.move_document_by_id(doc["doc_id"], target)["status"] == "unchanged"
+        assert source.read_bytes() == SAME
+        assert folio.read_document(doc["doc_id"])["path"] == target
+    assert len(rows(root)) == 3
+
+
+def test_a_move_retry_through_a_folder_alias_keeps_the_document(root, monkeypatch):
+    folio = FolioTools(root)
+    doc = collect(folio)[0]
+    source = root / doc["path"]
+    alias = root / f"output/{MONTH}/filed"
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    alias.symlink_to(source.parent, target_is_directory=True)
+    target = f"output/{MONTH}/filed/{source.name}"
+
+    def fail(*args):
+        raise OSError("injected failure before the index update")
+
+    original = idx.set_document_path
+    monkeypatch.setattr(idx, "set_document_path", fail)
+    with pytest.raises(OSError, match="injected"):
+        folio.move_document_by_id(doc["doc_id"], target)
+    monkeypatch.setattr(idx, "set_document_path", original)
+    assert source.read_bytes() == SAME
+    assert FolioTools(root).move_document_by_id(doc["doc_id"], target)["status"] == "unchanged"
+    assert source.read_bytes() == SAME and folio.read_document(doc["doc_id"])["path"] == target
 
 
 def test_move_never_overwrites_other_content_and_keeps_the_source(root):

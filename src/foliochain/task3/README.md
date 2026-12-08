@@ -75,8 +75,8 @@ manifest that #3 writes stays in the inputs, but nothing in the graph reads it: 
 
 ## Source order, document ids and duplicates
 
-- **Source order:** `.eml` files sorted by file name (then by path), then attachments by their position in the
-  message (1, 2, ...). Every "first", "earlier" and suffix rule uses this order.
+- **Source order:** `.eml` files (the extension in any case, `.EML` too) sorted by file name (then by path), then
+  attachments by their position in the message (1, 2, ...). Every "first", "earlier" and suffix rule uses this order.
 - **Document id:** the first 16 hex characters of SHA-256 over `"<attachment SHA-256>\n<.eml path>\n<position>"`
   (the `.eml` path relative to the workdir). Byte-identical attachments from different e-mails therefore get
   different ids, different extraction paths and separate index rows.
@@ -123,7 +123,8 @@ index works unchanged, with no `documents` rows and an empty `current_documents`
 
 `folio-tools` gained these tools for the graph (all confined to the workdir, none deletes a document or overwrites
 a file, and none writes into an input folder): `collect_email_documents`, `read_document`, `move_document_by_id`
-(a repeated call finishes a partial move: a destination with the same SHA-256 only updates the index),
+(a repeated call finishes a partial move: a destination with the same SHA-256 only updates the index; a
+destination that is the source itself under another name, through a folder link, is left as it is),
 `copy_document_by_id`, `record_document_entry` (idempotent, never a second row), `write_new_file`, `rename_folder`,
 `list_folder` (links and other non-regular entries are listed with their type and no SHA-256, never followed, so a
 package with an extra link never matches) and `expected_suppliers`.
@@ -171,8 +172,10 @@ step was started and not finished (a resume finishes it).
 ## Package
 
 `output/<YYYY-MM>/package/` holds every filed, counted document under its new name and `index.csv` with the columns
-`new_name, original_attachment, source_eml, type, supplier, date, number, total, currency, exceptions, sha256`. It
-is built in `package.partial/`, checked file by file against the SHA-256 in the state and only then renamed to
+`new_name, original_attachment, source_eml, type, supplier, date, number, total, currency, exceptions, sha256`.
+A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet
+shows it as text instead of evaluating a formula from an attachment name or a classification field (`total` and
+`sha256` are written as they are); the state, the index and the report keep the original values. It is built in `package.partial/`, checked file by file against the SHA-256 in the state and only then renamed to
 `package/`. On a retry an existing file is accepted only with identical content. A `package.partial/` that holds
 anything else (a file with other content or a name the package does not have, for example from an interrupted
 earlier build) is renamed to `package.partial.set-aside-NNN/` and the package is built afresh; nothing is deleted.

@@ -640,7 +640,9 @@ class FolioTools:
         if source_dir is None or not source_dir.is_dir():
             raise ToolInputError(f"source folder {source}/ does not exist in the working directory")
         skipped = Skipped()
-        emls = [(relative, path) for relative, path in ws.walk_files(source, skipped) if relative.endswith(".eml")]
+        emls = [
+            (relative, path) for relative, path in ws.walk_files(source, skipped) if relative.lower().endswith(".eml")
+        ]
         emls.sort(key=lambda item: (item[0].rsplit("/", 1)[-1], item[0]))
         documents = []
         with idx.open_writable(ws, create=True) as conn:
@@ -708,9 +710,12 @@ class FolioTools:
             if os.path.lexists(target_path):
                 if target_path.is_symlink() or ws.hash_location(target) != digest:
                     raise ToolInputError(f"target {target} already exists with other content; nothing was changed")
-                if source_ok:  # a crash between link and unlink: the move only needs its last step
-                    os.unlink(source_path)
-                status = "completed"
+                if os.path.realpath(source_path) == os.path.realpath(target_path):
+                    status = "unchanged"  # a folder link makes both names one directory entry: unlinking loses it
+                else:
+                    if source_ok:  # a crash between link and unlink: the move only needs its last step
+                        os.unlink(source_path)
+                    status = "completed"
             else:
                 if not source_ok:
                     raise ToolInputError(f"document {doc_id} is missing at {source} or its content changed")

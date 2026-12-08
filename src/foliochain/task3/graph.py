@@ -74,6 +74,9 @@ INDEX_CSV_COLUMNS = (
     "exceptions",
     "sha256",
 )
+# Cells that hold a validated number or a hash and are written as they are; every other cell is escaped.
+NUMERIC_CSV_COLUMNS = frozenset({"total", "sha256"})
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 UNCLEAR_ACTIONS = ("classify", "exclude")
 # Exception kinds the graph detects (#3 plants the first four).
 WRONG_VAT = "wrong_vat"
@@ -186,6 +189,15 @@ def _media_block(media_type: str, data: str) -> dict[str, Any]:
     return {"type": kind, "source": {"type": "base64", "media_type": media_type, "data": data}}
 
 
+def spreadsheet_text(value: str) -> str:
+    """A text cell a spreadsheet shows as text: a leading ``=``, ``+``, ``-``, ``@``, tab or CR gets a ``'`` prefix.
+
+    CSV quoting does not stop a spreadsheet from evaluating such a cell as a formula, and attachment names and the
+    classification fields come from untrusted documents. Only the export is escaped; the state keeps the original.
+    """
+    return f"'{value}" if value[:1] in FORMULA_PREFIXES else value
+
+
 def package_index_csv(documents: list[dict[str, Any]]) -> str:
     """``index.csv`` of the package: one row per packaged document, columns :data:`INDEX_CSV_COLUMNS`."""
     buffer = io.StringIO()
@@ -193,19 +205,23 @@ def package_index_csv(documents: list[dict[str, Any]]) -> str:
     writer.writerow(INDEX_CSV_COLUMNS)
     for doc in documents:
         fields = doc["fields"]
+        row = [
+            doc["new_name"],
+            doc["attachment_name"],
+            doc["source_eml"],
+            fields["document_type"],
+            fields["supplier"],
+            fields["issue_date"],
+            fields["document_number"],
+            fields["total"],
+            fields["currency"],
+            " ".join(doc.get("exceptions") or []),
+            doc["sha256"],
+        ]
         writer.writerow(
             [
-                doc["new_name"],
-                doc["attachment_name"],
-                doc["source_eml"],
-                fields["document_type"],
-                fields["supplier"],
-                fields["issue_date"],
-                fields["document_number"],
-                fields["total"],
-                fields["currency"],
-                " ".join(doc.get("exceptions") or []),
-                doc["sha256"],
+                cell if column in NUMERIC_CSV_COLUMNS else spreadsheet_text(str(cell))
+                for column, cell in zip(INDEX_CSV_COLUMNS, row, strict=True)
             ]
         )
     return buffer.getvalue()
