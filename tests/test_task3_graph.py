@@ -839,3 +839,66 @@ def test_no_code_path_sends_mail_or_reads_the_manifest():
         if name != "prepare.py":
             assert "manifest" not in text.lower(), name
     assert "bind_tools" not in "".join(sources.values())
+
+
+@pytest.mark.parametrize("name", ["checkpoints.sqlite", "checkpoints.sqlite-wal", "checkpoints.sqlite-journal"])
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_a_linked_checkpoint_database_or_side_file_is_never_opened(tmp_path, name, kind):
+    good = pdf("good")
+    workdir = tmp_path / "work"
+    fixture_month(workdir, {"1.eml": [("good.pdf", good)]})
+    external = write(tmp_path / "external.sqlite", b"someone else's database")
+    (workdir / INDEX_DIR).mkdir(exist_ok=True)
+    planted = workdir / INDEX_DIR / name
+    if kind == "symlink":
+        planted.symlink_to(external)
+    else:
+        planted.hardlink_to(external)
+    model = FakeVisionModel(answers={sha(good): fields()})
+    code, _, err = run_cli(workdir, model, "approve\n", demo=False)
+    assert code == 2 and f"{INDEX_DIR}/{name} must be a regular file" in err
+    write(workdir / OUT / "package" / "stray.pdf", b"x")
+    code, _, err = set_aside_cli(workdir)
+    assert code == 2 and f"{INDEX_DIR}/{name} must be a regular file" in err
+    assert external.read_bytes() == b"someone else's database" and not model.calls
+    assert (workdir / OUT / "package" / "stray.pdf").exists()
+
+
+def test_set_aside_refuses_a_linked_state_folder(tmp_path):
+    workdir, outside = tmp_path / "work", tmp_path / "outside"
+    write(outside / "checkpoints.sqlite", b"someone else's database")
+    write(workdir / OUT / "package" / "stray.pdf", b"x")
+    (workdir / INDEX_DIR).symlink_to(outside, target_is_directory=True)
+    code, _, err = set_aside_cli(workdir)
+    assert code == 2 and "not a link" in err
+    assert (outside / "checkpoints.sqlite").read_bytes() == b"someone else's database"
+    assert (workdir / OUT / "package" / "stray.pdf").exists()
+
+
+def test_an_unexpected_link_in_package_partial_is_set_aside_and_never_followed(tmp_path):
+    good = pdf("good")
+    fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
+    write(tmp_path / "elsewhere.txt", b"not part of any package")
+    (tmp_path / OUT / "package.partial").mkdir(parents=True)
+    (tmp_path / OUT / "package.partial" / "extra").symlink_to(tmp_path / "elsewhere.txt")
+    code, _, err = run_cli(tmp_path, FakeVisionModel(answers={sha(good): fields()}), "approve\n", demo=False)
+    assert code == 0, err
+    new_name = latest_json(tmp_path)["documents"][0]["new_name"]
+    assert sorted(p.name for p in (tmp_path / OUT / "package").iterdir()) == sorted([new_name, "index.csv"])
+    assert (tmp_path / OUT / "package.partial.set-aside-001" / "extra").is_symlink()
+    assert (tmp_path / "elsewhere.txt").read_bytes() == b"not part of any package"
+
+
+def test_a_package_with_every_file_and_an_extra_link_is_not_reported_as_completed(tmp_path):
+    good = pdf("good")
+    fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
+    model = FakeVisionModel(answers={sha(good): fields()})
+    boxes = toolbox_factory(FailingToolBox, tool=t.RENAME_FOLDER, at=1)  # the package is built, not published
+    assert run_cli(tmp_path, model, "approve\n", demo=False, tools=boxes)[0] == 4
+    (tmp_path / OUT / "package.partial").rename(tmp_path / OUT / "package")  # every expected file is there
+    write(tmp_path / "elsewhere.txt", b"not part of any package")
+    (tmp_path / OUT / "package" / "extra").symlink_to(tmp_path / "elsewhere.txt")
+    code, _, err = run_cli(tmp_path, model, "", demo=False)
+    assert code == 4 and "does not match the expected package" in err
+    assert latest_json(tmp_path)["package"]["status"] == "failed"
+    assert (tmp_path / OUT / "package" / "extra").is_symlink()

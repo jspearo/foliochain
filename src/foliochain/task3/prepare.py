@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
 from foliochain.demo import generate_month, parse_month
-from foliochain.task3.workspace import INDEX_DIR
+from foliochain.task3.workspace import DB_SIDE_FILES, INDEX_DIR
 
 STATE_DIR = INDEX_DIR
 STAGING_DIR = "staging"
@@ -32,13 +33,37 @@ def inputs_dir(workdir: Path, month: str) -> Path:
     return workdir / month
 
 
-def state_dir(workdir: Path) -> Path:
+def state_dir(workdir: Path, *, create: bool = True) -> Path:
     """``<workdir>/.foliochain/`` (checkpoints, staging and the #8 index), created if missing and kept inside."""
     path = workdir / STATE_DIR
-    path.mkdir(exist_ok=True)
-    if path.is_symlink() or not path.resolve().is_relative_to(workdir.resolve()):
+    if create:
+        path.mkdir(exist_ok=True)
+    if path.is_symlink() or (os.path.lexists(path) and not path.is_dir()):
+        raise PreparationError(f"{STATE_DIR}/ must be a folder inside the working directory, not a link")
+    if path.exists() and path.resolve() != workdir.resolve() / STATE_DIR:
         raise PreparationError(f"{STATE_DIR}/ must be a folder inside the working directory, not a link")
     return path
+
+
+def checkpoint_db(workdir: Path, *, create: bool = True) -> Path:
+    """``.foliochain/checkpoints.sqlite``, checked with its SQLite side files before SQLite opens it.
+
+    The state folder is checked by :func:`state_dir`; the database and each side file that exists must be a regular
+    file with one link, directly in the state folder. A planted link (symbolic or hard) is refused, so SQLite never
+    writes to a database or a file outside the working directory.
+    """
+    state = state_dir(workdir, create=create)
+    db = state / CHECKPOINT_DB
+    for path in (db, *(db.with_name(CHECKPOINT_DB + suffix) for suffix in DB_SIDE_FILES)):
+        if not os.path.lexists(path):
+            continue
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.resolve() != state.resolve() / path.name:
+            raise PreparationError(
+                f"{STATE_DIR}/{path.name} must be a regular file inside the state folder, not a link; nothing was "
+                "opened"
+            )
+    return db
 
 
 def staging_dir(workdir: Path, month: str) -> Path:

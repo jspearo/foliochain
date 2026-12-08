@@ -472,7 +472,7 @@ def build_graph(deps: GraphDeps) -> StateGraph:
                 )
         else:
             partial = await tools.call(t.LIST_FOLDER, path=paths["package_partial"])
-            if any(expected.get(name) != digest for name, digest in _contents(partial).items()):
+            if any(name not in expected or expected[name] != digest for name, digest in _contents(partial).items()):
                 await set_aside(tools, paths["package_partial"])  # a stale build, kept; this one starts afresh
             for doc in documents:
                 await tools.call(t.COPY_BY_ID, doc_id=doc["id"], target=f"{paths['package_partial']}/{doc['new_name']}")
@@ -570,6 +570,7 @@ async def set_aside(tools: ToolBox, folder: str) -> str | None:
 
 
 def _contents(listing: dict[str, Any]) -> dict[str, str | None]:
+    """Name to SHA-256 of each entry; a folder, link or other entry has none, so it never matches a file."""
     return {entry["name"]: entry.get("sha256") for entry in listing["entries"]}
 
 

@@ -63,7 +63,7 @@ already classified document to the model again and never repeats a finished move
 |---|---|---|
 | Inputs | `<workdir>/<YYYY-MM>/` | the month's published inputs: `.eml` e-mails (anywhere below, `emails/` in the demo) and `expected-monthly.yaml`. Graph execution never modifies, moves or deletes anything here; `folio-tools` refuses every write into a top-level `YYYY-MM/` folder. |
 | Month output | `<workdir>/output/<YYYY-MM>/` | `attachments/<doc id>/<attachment name>` (extracted, one folder per document id), `filed/` (filed documents under their new names), `_todecide/`, `_excluded/`, `_duplicates/`, `package/` (and `package.partial/` while it is built), `reports/` |
-| State | `<workdir>/.foliochain/` | `checkpoints.sqlite` (LangGraph checkpointer), `index.sqlite3` (the `folio-tools` document index), `staging/<YYYY-MM>/` (demo preparation), `tmp/` (temporary files of `write_new_file`; one left by a killed process is never read) |
+| State | `<workdir>/.foliochain/` | `checkpoints.sqlite` (LangGraph checkpointer; it and its SQLite side files must be regular files there, a link is refused before SQLite opens it), `index.sqlite3` (the `folio-tools` document index), `staging/<YYYY-MM>/` (demo preparation), `tmp/` (temporary files of `write_new_file`; one left by a killed process is never read) |
 
 Because inputs and outputs are separate, checkpoints and file moves can never invalidate a prepared month on resume.
 
@@ -125,7 +125,15 @@ index works unchanged, with no `documents` rows and an empty `current_documents`
 a file, and none writes into an input folder): `collect_email_documents`, `read_document`, `move_document_by_id`
 (a repeated call finishes a partial move: a destination with the same SHA-256 only updates the index),
 `copy_document_by_id`, `record_document_entry` (idempotent, never a second row), `write_new_file`, `rename_folder`,
-`list_folder` and `expected_suppliers`.
+`list_folder` (links and other non-regular entries are listed with their type and no SHA-256, never followed, so a
+package with an extra link never matches) and `expected_suppliers`.
+
+Every destination these tools build, such as `attachments/<doc id>/<name>`, is checked as a whole, not only the
+folder argument: a folder on the way that is a link into an input folder is refused. A new file (an extracted
+attachment, a copy, a move, a report) appears complete in one step, through a hard link that never replaces a file.
+Without hard links (FAT, some network shares) Windows uses its rename, which never replaces a file either; on other
+systems the call is refused before the destination exists, so a killed process never leaves a partial file that a
+retry would reject.
 
 ## Reports (contract with #10)
 

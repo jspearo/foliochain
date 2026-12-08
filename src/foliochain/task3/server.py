@@ -126,7 +126,8 @@ DESCRIPTIONS = {
         "exist. Mutating. Writes: renames one folder."
     ),
     t.LIST_FOLDER: (
-        "List the files (name, size, sha256) and folders directly in path; a missing folder returns exists false. "
+        "List the files (name, size, sha256), folders, links and other entries (type only; links are never "
+        "followed) directly in path; a missing folder returns exists false. "
         f"{_READ_ONLY}"
     ),
     t.SUPPLIERS: (

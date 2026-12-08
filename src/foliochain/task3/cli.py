@@ -130,7 +130,7 @@ def _process(
     try:
         workdir_arg.mkdir(parents=True, exist_ok=True)
         workdir = workdir_arg.resolve(strict=True)
-        p.state_dir(workdir)
+        checkpoints = p.checkpoint_db(workdir)
     except (OSError, p.PreparationError) as exc:
         io.error(f"cannot use the working directory {workdir_arg}: {exc}")
         return EXIT_USAGE
@@ -151,11 +151,12 @@ def _process(
         except Exception as exc:  # any failure of the generator or the rename is exit 4
             io.error(f"demo preparation failed: {exc}; the inputs were not created, run the same command again")
             return EXIT_FAILED
-    return asyncio.run(_run_graph(month, workdir, factory, toolbox_factory, io))
+    return asyncio.run(_run_graph(month, workdir, checkpoints, factory, toolbox_factory, io))
 
 
-async def _run_graph(month: str, workdir: Path, factory: ModelFactory, toolbox_factory: ToolBoxFactory, io: _Io) -> int:
-    checkpoints = p.state_dir(workdir) / p.CHECKPOINT_DB
+async def _run_graph(
+    month: str, workdir: Path, checkpoints: Path, factory: ModelFactory, toolbox_factory: ToolBoxFactory, io: _Io
+) -> int:
     config = g.thread_config(month)
     reports_dir = workdir / g.month_paths(str(workdir), month)["reports"]
     async with AsyncSqliteSaver.from_conn_string(str(checkpoints)) as saver:
@@ -202,7 +203,11 @@ async def _set_aside_package(month: str, workdir_arg: Path, toolbox_factory: Too
         return EXIT_USAGE
     workdir = workdir_arg.resolve(strict=True)
     package = g.month_paths(str(workdir), month)["package"]
-    checkpoints = workdir / p.STATE_DIR / p.CHECKPOINT_DB
+    try:
+        checkpoints = p.checkpoint_db(workdir, create=False)
+    except p.PreparationError as exc:
+        io.error(f"cannot use the working directory {workdir_arg}: {exc}")
+        return EXIT_USAGE
     if checkpoints.is_file():
         async with AsyncSqliteSaver.from_conn_string(str(checkpoints)) as saver:
             saved = await saver.aget_tuple(g.thread_config(month))

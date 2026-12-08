@@ -89,6 +89,8 @@ TEMPORARY_DIR = "tmp"
 _INPUT_FOLDER_RE = re.compile(r"[0-9]{4}-[0-9]{2}")
 _RATE_RE = re.compile(r"[0-9]+(\.[0-9]{1,4})?")
 _DOC_ID_RE = re.compile(r"[0-9a-f]{16}")
+# Whether os.rename refuses an existing target (Windows); elsewhere it replaces it, so it is never used to publish.
+RENAME_NEVER_REPLACES = os.name == "nt"
 
 # Document files in a month folder (#3 renders PDF and JPG; the others are common scan formats).
 DOCUMENT_EXTENSIONS = frozenset({".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic"})
@@ -650,7 +652,7 @@ class FolioTools:
                     row = idx.document_row(conn, doc_id)
                     if row is None:
                         stored = f"{target}/{doc_id}/{safe_filename(attachment.filename)}"
-                        self._write_new(stored, attachment.data)
+                        self._write_new(stored, attachment.data)  # the whole path is checked, not only target
                         conn.execute(
                             "INSERT INTO documents (doc_id, month, sha256, source_eml, attachment_position, "
                             "attachment_name, media_type, path) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -712,8 +714,9 @@ class FolioTools:
             else:
                 if not source_ok:
                     raise ToolInputError(f"document {doc_id} is missing at {source} or its content changed")
-                self._make_target_parents(target)
-                _move_no_clobber(source_path, target_path)
+                self._destination(target)
+                if self._publish(source_path, target_path, keep_source=False):  # linked: remove the source
+                    os.unlink(source_path)
                 status = "moved"
             idx.set_document_path(conn, doc_id, target)
         return {"doc_id": doc_id, "old_path": source, "new_path": target, "status": status}
@@ -734,8 +737,8 @@ class FolioTools:
         source_path = ws.contained(source)
         if source_path is None or ws.hash_location(source) != digest:
             raise ToolInputError(f"document {doc_id} is missing at {source} or its content changed")
-        self._make_target_parents(target)
-        _link_or_copy_new(source_path, target_path)
+        self._destination(target)
+        self._publish(source_path, target_path, keep_source=True)
         if ws.hash_location(target) != digest:
             raise ToolInputError(f"the copy of {doc_id} at {target} does not match the document")
         return {"doc_id": doc_id, "path": target, "sha256": digest, "status": "copied"}
@@ -804,7 +807,7 @@ class FolioTools:
             raise ToolInputError(f"source {source} is not a folder")
         if os.path.lexists(target_path):
             raise ToolInputError(f"target {target} already exists; nothing was changed")
-        self._make_target_parents(target)
+        self._destination(target)
         os.rename(source_path, target_path)
         return {"old_path": source, "new_path": target}
 
@@ -822,13 +825,17 @@ class FolioTools:
         entries = []
         for entry in sorted(os.scandir(resolved), key=lambda e: e.name):
             relative = entry.name if folder == "." else f"{folder}/{entry.name}"
-            if ws.contained(relative) is None:
+            if entry.is_symlink():  # listed, never followed: a caller comparing contents sees it as unverifiable
+                entries.append({"name": entry.name, "type": "link"})
+            elif ws.contained(relative) is None:  # the internal index folder
                 continue
-            if entry.is_dir(follow_symlinks=False):
+            elif entry.is_dir(follow_symlinks=False):
                 entries.append({"name": entry.name, "type": "folder"})
             elif entry.is_file(follow_symlinks=False):
                 digest = sha256_file(Path(entry.path))
                 entries.append({"name": entry.name, "type": "file", "size": entry.stat().st_size, "sha256": digest})
+            else:
+                entries.append({"name": entry.name, "type": "other"})
         return {"path": folder, "exists": True, "entries": entries}
 
     def expected_suppliers(self, month: str) -> dict[str, Any]:
@@ -870,17 +877,67 @@ class FolioTools:
             if target_path.is_symlink() or ws.hash_location(target) != _sha256(data):
                 raise ToolInputError(f"{target} already exists with other content; nothing was changed")
             return "exists"
-        self._make_target_parents(target)
+        self._destination(target)
         temporary = self._temporary_file()
         try:
             with temporary.open("xb") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            _link_or_copy_new(temporary, target_path)
+            self._publish(temporary, target_path, keep_source=False)
         finally:
             _discard(temporary)
         return "written"
+
+    def _destination(self, target: str) -> None:
+        """Check the complete destination ``target``, create its missing folders and check it again.
+
+        Built paths (``<target>/<doc id>/<name>``) are checked here too, not only the folder argument: a folder
+        on the way that is a link into a month input folder is refused before anything is created and after the
+        folders exist, so nothing is ever written into the inputs.
+        """
+        self._check_destination(target)
+        self._make_target_parents(target)
+        self._check_destination(target)
+
+    def _check_destination(self, target: str) -> None:
+        ws = self.workspace
+        if self._in_input_folder(target):
+            raise ToolInputError(f"{target} is inside a month input folder, which is never changed")
+        parent = (ws.root / target).parent.resolve()
+        if not ws.is_contained(parent) or ws.is_internal(parent):
+            raise ToolInputError(f"the folder of {target} resolves outside the working directory")
+
+    def _publish(self, source: Path, target: Path, *, keep_source: bool) -> bool:
+        """Make ``target`` a new, complete file with the content of ``source`` in one step; never onto a file.
+
+        A hard link is atomic and never replaces anything; it returns ``True`` and leaves ``source`` in place.
+        Without hard links (FAT, some network shares) only Windows has an atomic rename that never replaces a
+        file: ``source`` is renamed (``keep_source=False``) or first copied to a complete temporary file. Elsewhere
+        the call is refused before the target exists, so a killed process never leaves a partial file there.
+        """
+        try:
+            os.link(source, target, follow_symlinks=False)
+            return True
+        except FileExistsError:
+            raise ToolInputError(f"{target.name} appeared while it was being written; nothing was changed") from None
+        except OSError as exc:
+            if not RENAME_NEVER_REPLACES:
+                raise ToolInputError(
+                    f"cannot create {target.name}: the filesystem of the working directory has no hard links "
+                    f"({exc.strerror or 'error'}); nothing was changed. Use a working directory on a filesystem "
+                    "with hard links (for example NTFS, ext4 or APFS)"
+                ) from None
+        if keep_source:
+            temporary = self._temporary_file()
+            try:
+                _copy_to_new_file(source, temporary)
+                _rename_new(temporary, target)
+            finally:
+                _discard(temporary)
+        else:
+            _rename_new(source, target)
+        return False
 
     def _temporary_file(self) -> Path:
         """A new name in the tool-owned ``.foliochain/tmp/`` (same filesystem as the workdir, so a hard link works).
@@ -965,14 +1022,14 @@ def _classification(value: object) -> dict[str, str | None] | None:
     }
 
 
-def _link_or_copy_new(source: Path, target: Path) -> None:
-    """Create ``target`` with the content of ``source`` (hard link, else a copy); never onto an existing file."""
+def _rename_new(source: Path, target: Path) -> None:
+    """Rename a complete file onto a new name; only used where a rename never replaces a file (Windows)."""
+    if os.path.lexists(target):
+        raise ToolInputError(f"{target.name} appeared while it was being written; nothing was changed")
     try:
-        os.link(source, target, follow_symlinks=False)
+        os.rename(source, target)
     except FileExistsError:
         raise ToolInputError(f"{target.name} appeared while it was being written; nothing was changed") from None
-    except OSError:
-        _copy_to_new_file(source, target)
 
 
 def _move_no_clobber(source: Path, target: Path) -> None:
@@ -994,13 +1051,15 @@ def _move_no_clobber(source: Path, target: Path) -> None:
 
 
 def _copy_to_new_file(source: Path, target: Path) -> None:
-    """Copy ``source`` into a new file ``target``; a partial copy is removed when the copy fails."""
+    """Copy ``source`` into a new file ``target`` (flushed to disk); a partial copy is removed when the copy fails."""
     with source.open("rb") as src:
         dst = target.open("xb")  # FileExistsError before anything is created
         try:
             with dst:
                 while chunk := src.read(1 << 20):
                     dst.write(chunk)
+                dst.flush()
+                os.fsync(dst.fileno())
         except BaseException:
             _discard(target)
             raise

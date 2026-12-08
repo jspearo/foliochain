@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import os
 import sqlite3
 
@@ -10,6 +11,7 @@ import pytest
 from task3_support import MONTH, db_file, eml, expected_config, pdf, sha, snapshot, write
 
 from foliochain.task3 import index as idx
+from foliochain.task3 import tools as t
 from foliochain.task3.tools import FolioTools, document_id
 from foliochain.task3.workspace import ToolInputError
 
@@ -364,3 +366,82 @@ def test_expected_suppliers_lists_ids_and_names(root):
         {"id": "dodavatel-a", "name": "Fiktivna firma dodavatel-a s.r.o."},
         {"id": "dodavatel-b", "name": "Fiktivna firma dodavatel-b s.r.o."},
     ]
+
+
+def test_collect_refuses_a_document_folder_linked_into_the_inputs(root):
+    inputs = snapshot(root / MONTH)
+    doc_id = document_id(sha(SAME), f"{MONTH}/emails/a-first.eml", 1)
+    (root / TARGET).mkdir(parents=True)
+    (root / TARGET / doc_id).symlink_to(f"../../../{MONTH}", target_is_directory=True)
+    with pytest.raises(ToolInputError, match="input folder"):
+        collect(FolioTools(root))
+    assert snapshot(root / MONTH) == inputs  # nothing was written through the link
+
+
+def test_list_folder_lists_links_and_other_entries_without_following_them(root, tmp_path):
+    folio = FolioTools(root)
+    folder = root / f"output/{MONTH}/package"
+    write(folder / "a.pdf", b"a")
+    (folder / "inside").symlink_to("a.pdf")
+    (folder / "outside").symlink_to(tmp_path, target_is_directory=True)
+    os.mkfifo(folder / "pipe")
+    entries = folio.list_folder(f"output/{MONTH}/package")["entries"]
+    assert entries == [
+        {"name": "a.pdf", "type": "file", "size": 1, "sha256": sha(b"a")},
+        {"name": "inside", "type": "link"},
+        {"name": "outside", "type": "link"},
+        {"name": "pipe", "type": "other"},
+    ]
+
+
+def _no_hard_links(monkeypatch, *, rename_never_replaces):
+    def link(*args, **kwargs):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(t, "RENAME_NEVER_REPLACES", rename_never_replaces)
+
+
+def test_without_hard_links_and_an_atomic_rename_nothing_is_created(root, monkeypatch):
+    folio = FolioTools(root)
+    docs = collect(folio)
+    before = snapshot(root / "output")
+    _no_hard_links(monkeypatch, rename_never_replaces=False)
+    package = f"output/{MONTH}/package.partial"
+    with pytest.raises(ToolInputError, match="no hard links"):
+        folio.copy_document_by_id(docs[0]["doc_id"], f"{package}/a.pdf")
+    with pytest.raises(ToolInputError, match="no hard links"):
+        folio.move_document_by_id(docs[0]["doc_id"], f"output/{MONTH}/filed/a.pdf")
+    with pytest.raises(ToolInputError, match="no hard links"):
+        folio.write_new_file(f"{package}/index.csv", "a,b\n")
+    assert not (root / f"{package}/a.pdf").exists() and not (root / f"{package}/index.csv").exists()
+    assert not (root / f"output/{MONTH}/filed/a.pdf").exists()
+    assert {k: v for k, v in snapshot(root / "output").items() if k in before} == before  # sources kept
+
+
+def test_without_hard_links_a_killed_fallback_copy_leaves_no_partial_target(root, monkeypatch):
+    folio = FolioTools(root)
+    doc = collect(folio)[0]
+    target = f"output/{MONTH}/package.partial/a.pdf"
+    _no_hard_links(monkeypatch, rename_never_replaces=True)
+
+    def killed(source, destination):  # half the bytes, then the process dies: no cleanup runs
+        destination.write_bytes(source.read_bytes()[:10])
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(t, "_copy_to_new_file", killed)
+        m.setattr(t, "_discard", lambda path: None)
+        with pytest.raises(KeyboardInterrupt):
+            folio.copy_document_by_id(doc["doc_id"], target)
+    assert not (root / target).exists()  # the partial copy is in .foliochain/tmp/, never at the target
+    assert len(list((root / ".foliochain" / t.TEMPORARY_DIR).iterdir())) == 1
+    assert FolioTools(root).copy_document_by_id(doc["doc_id"], target)["status"] == "copied"
+    assert (root / target).read_bytes() == SAME == (root / doc["path"]).read_bytes()
+
+    # Moves and new files are published by the rename as well.
+    moved = folio.move_document_by_id(doc["doc_id"], f"output/{MONTH}/filed/a.pdf")
+    assert moved["status"] == "moved" and not (root / doc["path"]).exists()
+    assert (root / f"output/{MONTH}/filed/a.pdf").read_bytes() == SAME
+    assert folio.write_new_file(f"output/{MONTH}/note.txt", "x")["status"] == "written"
+    assert folio.write_new_file(f"output/{MONTH}/note.txt", "x")["status"] == "exists"
