@@ -6,7 +6,8 @@
 #   the API key go only into the environment block of the process being started (ProcessStartInfo.Environment).
 # - Secrets never go into process arguments; item data reaches bw through stdin only.
 # - bw output is captured and never written to a file. It is never printed, except the ids and revision dates of
-#   duplicate items, which Set-AnthropicKey.ps1 -RemoveDuplicates lists so that Jano can choose the one to keep.
+#   duplicate items, which Select-ItemToKeep lists (Set-AnthropicKey.ps1 -RemoveDuplicates, task2/stack.ps1 repair)
+#   so that Jano can choose the one to keep.
 # - A batch file (.cmd/.bat, such as the bw.cmd that npm installs on Windows) is started explicitly through cmd.exe
 #   and only with arguments that cmd.exe cannot reinterpret; see New-FoliochainStartInfo.
 # - Error messages are fixed texts; they never include bw output or exception messages that could quote it.
@@ -251,6 +252,34 @@ function Find-KeyItem {
     $matched[0]
 }
 
+function Read-ItemChoice {
+    param([Parameter(Mandatory)][int]$Count)
+    Read-Host -Prompt "Number of the item to keep (1-$Count; Enter cancels)"
+}
+
+function Format-RevisionDate {
+    # bw gives an ISO date, which ConvertFrom-Json turns into a DateTime; anything else is not shown.
+    param($Value)
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC' }
+    'unknown'
+}
+
+function Select-ItemToKeep {
+    # Lists the duplicates by id and last change (never their contents) and returns the one Jano picks.
+    param([Parameter(Mandatory)][object[]]$Items, [Parameter(Mandatory)][string]$ItemName)
+    Write-Host "Bitwarden has $($Items.Count) items named '$ItemName':"
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $kind = if ($Items[$i]['type'] -eq $script:BwLoginItemType) { 'Login item' } else { 'not a Login item' }
+        Write-Host "  [$($i + 1)] id $($Items[$i]['id']), last changed $(Format-RevisionDate $Items[$i]['revisionDate']), $kind"
+    }
+    $choice = [string](Read-ItemChoice -Count $Items.Count)
+    $number = 0
+    if (-not [int]::TryParse($choice.Trim(), [ref]$number) -or $number -lt 1 -or $number -gt $Items.Count) {
+        throw (New-FoliochainError 'No item was selected; nothing was changed.')
+    }
+    $Items[$number - 1]
+}
+
 function Get-ItemPassword {
     # The password field of a Login item, or $null when the item has none. Malformed item data is an error.
     param([Parameter(Mandatory)]$Item, [Parameter(Mandatory)][string]$What)
@@ -272,11 +301,14 @@ function ConvertTo-BwPayload {
 function Save-KeyItem {
     # Stores $Key in the password field of $Existing (a Login item from bw list items) or, without it, of a new Login
     # item named $ItemName, then reads the item back and compares. Returns @{ Id; Action = 'created' | 'updated' }.
+    # A new item takes the fields every item type shares (notes, custom fields, folder, organization, collections,
+    # favorite, reprompt) from -CarryOver, e.g. an item of another type that it replaces.
     param(
         [Parameter(Mandatory)][hashtable]$Bw,
         [Parameter(Mandatory)][string]$ItemName,
         [Parameter(Mandatory)][string]$Key,
-        [System.Collections.IDictionary]$Existing
+        [System.Collections.IDictionary]$Existing,
+        [System.Collections.IDictionary]$CarryOver
     )
     Assert-FoliochainItemName $ItemName
     if ($Existing) {
@@ -298,6 +330,11 @@ function Save-KeyItem {
             organizationId = $null
             collectionIds = $null
             folderId = $null
+        }
+        if ($CarryOver) {
+            foreach ($field in 'notes', 'favorite', 'fields', 'reprompt', 'organizationId', 'collectionIds', 'folderId') {
+                if ($CarryOver.Contains($field) -and $null -ne $CarryOver[$field]) { $newItem[$field] = $CarryOver[$field] }
+            }
         }
         $created = Invoke-BwChecked -Bw $Bw -Arguments @('create', 'item') -StdIn (ConvertTo-BwPayload $newItem) -What 'create the item'
         $createdItem = ConvertFrom-BwJson -Text $created -What 'bw create item'

@@ -1,0 +1,44 @@
+# Task 2 runtime: Postgres with the fictional demo month, and LangFlow. Jano runs it with pwsh task2/stack.ps1
+# (up, stop, reset); see task2/README.md. The project name is fixed; stack.ps1 and the checks pass -p explicitly.
+#
+# No password, key or token is in this file, and no database password reaches a container through environment,
+# env_file or build args: Docker keeps those in plaintext in the container configuration (docker inspect).
+# stack.ps1 sets the role passwords after start as SCRAM verifiers over docker exec stdin.
+name: foliochain
+
+services:
+  postgres:
+    image: postgres:17.12
+    environment:
+      POSTGRES_USER: foliochain_admin
+      POSTGRES_DB: foliochain
+      # The image refuses to initialise without a superuser password. This path is a kernel source of a fresh
+      # random UUID: nobody ever knows that first password, only its SCRAM verifier is stored, and stack.ps1
+      # replaces it with the Bitwarden password before the first login.
+      POSTGRES_PASSWORD_FILE: /proc/sys/kernel/random/uuid
+    command: ["postgres", "-c", "hba_file=/etc/foliochain/pg_hba.conf", "-c", "password_encryption=scram-sha-256"]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # Loaded once, in this order, when the volume is fresh.
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro
+      - ./db/roles.sql:/docker-entrypoint-initdb.d/20-roles.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/30-seed.sql:ro
+      - ./db/pg_hba.conf:/etc/foliochain/pg_hba.conf:ro
+    ports:
+      - "127.0.0.1:${FOLIOCHAIN_POSTGRES_PORT:-5432}:5432"
+
+  langflow:
+    image: langflowai/langflow:1.13.5
+    environment:
+      # LangFlow keeps its own storage (SQLite, flows, settings) in its own volume, not in the demo database.
+      LANGFLOW_CONFIG_DIR: /app/langflow
+      LANGFLOW_AUTO_LOGIN: "true"
+      DO_NOT_TRACK: "true"
+    volumes:
+      - langflow-data:/app/langflow
+    ports:
+      - "127.0.0.1:${FOLIOCHAIN_LANGFLOW_PORT:-7860}:7860"
+
+volumes:
+  postgres-data:
+  langflow-data:

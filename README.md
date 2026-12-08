@@ -76,6 +76,12 @@ foliochain self-test passed: bw (bw.exe, vault unlocked by bw unlock --raw) stor
 
 Anything else ends with a `foliochain:` error message and a non-zero exit code.
 
+## Task 2 runtime
+
+Postgres with the demo month and LangFlow, started, stopped and reset with one PowerShell command each
+(`pwsh task2/stack.ps1 up|stop|reset`); the database passwords come from Bitwarden. See
+[task2/README.md](task2/README.md).
+
 ## Demo month
 
 All tasks work on one **fictional** accounting month: invoices (PDF and photographed-receipt JPG), the `.eml`

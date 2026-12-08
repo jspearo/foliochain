@@ -1,7 +1,7 @@
 """Runs the Pester 5 suite in tests/powershell through pwsh.
 
 Locally it skips when pwsh or Pester 5 is missing; with CI=true that is a failure, so CI cannot skip it silently.
-It installs nothing and uses no network; the suite uses a fake bw and fictional values only.
+It installs nothing and uses no network; the suites use a fake bw, a fake docker and fictional values only.
 """
 
 import os
