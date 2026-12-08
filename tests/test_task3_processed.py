@@ -601,3 +601,24 @@ def test_group_by_is_checked(special):
     workdir, _ = special
     with pytest.raises(ToolInputError, match="group_by"):
         mt.MonthTools(workdir, MONTH).month_totals(MONTH, "path")
+
+
+def test_the_agent_loader_refuses_a_server_without_the_allowlisted_tools():
+    from langchain_core.tools import StructuredTool
+
+    from foliochain.task3.loader import select_agent_tools
+
+    def tool(name: str) -> StructuredTool:
+        return StructuredTool.from_function(lambda: "", name=name, description=name)
+
+    extra = [tool(name) for name in ("move_document_by_id", "query_index", *mt.AGENT_TOOLS)]
+    assert [t.name for t in select_agent_tools(extra)] == list(mt.AGENT_TOOLS)
+    with pytest.raises(RuntimeError, match="does not offer the agent tools"):
+        select_agent_tools([tool(mt.QUERY)])
+
+
+def test_the_server_refuses_an_invalid_month(tmp_path, capsys):
+    from foliochain.task3.server import main
+
+    assert main(["--root", str(tmp_path), "--month", "2026-13"]) == 2
+    assert "--month" in capsys.readouterr().err
