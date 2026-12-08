@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import sqlite3
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -996,6 +997,77 @@ def test_a_linked_checkpoint_database_or_side_file_is_never_opened(tmp_path, nam
     assert code == 2 and f"{INDEX_DIR}/{name} must be a regular file" in err
     assert external.read_bytes() == b"someone else's database" and not model.calls
     assert (workdir / OUT / "package" / "stray.pdf").exists()
+
+
+def test_a_damaged_checkpoint_database_is_exit_4_and_kept(tmp_path):
+    good = pdf("good")
+    fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
+    damaged = write(tmp_path / INDEX_DIR / "checkpoints.sqlite", b"not a database " * 100)
+    inputs = snapshot(tmp_path / MONTH)
+    model = FakeVisionModel(answers={sha(good): fields()})
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=False)
+    assert code == 4 and "reading the checkpoint failed" in err and "Traceback" not in err
+    assert damaged.read_bytes() == b"not a database " * 100 and not model.calls
+    assert snapshot(tmp_path / MONTH) == inputs and not (tmp_path / OUT).exists()
+    write(tmp_path / OUT / "package" / "stray.pdf", b"x")
+    code, _, err = set_aside_cli(tmp_path)
+    assert code == 4 and "reading the checkpoint database" in err and "Nothing was set aside" in err
+    assert damaged.read_bytes() == b"not a database " * 100 and (tmp_path / OUT / "package" / "stray.pdf").exists()
+
+
+def test_folio_tools_that_do_not_start_are_exit_4_and_a_rerun_continues(tmp_path):
+    good = pdf("good")
+    fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
+    model = FakeVisionModel(answers={sha(good): fields()})
+    code, _, _ = run_cli(tmp_path, model, "", demo=False)
+    assert code == 3  # pending at the packaging gate
+
+    @asynccontextmanager
+    async def broken(workdir):
+        raise RuntimeError("folio-tools exited before the handshake (injected)")
+        yield  # pragma: no cover
+
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=False, tools=broken)
+    assert code == 4 and "starting folio-tools failed" in err and "injected" in err and "Traceback" not in err
+    code, out, err = run_cli(tmp_path, model, "approve\n", demo=False)
+    assert code == 0, err
+    assert latest_json(tmp_path)["run"]["status"] == "completed" and len(model.calls) == 1
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_a_failed_checkpoint_read_is_exit_4_and_keeps_the_state(tmp_path, monkeypatch, pending):
+    good = pdf("good")
+    fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
+    model = FakeVisionModel(answers={sha(good): fields()})
+    if pending:
+        assert run_cli(tmp_path, model, "", demo=False)[0] == 3
+    original = AsyncSqliteSaver.aget_tuple
+
+    async def locked(self, config):
+        raise sqlite3.OperationalError("database is locked (injected)")
+
+    monkeypatch.setattr(AsyncSqliteSaver, "aget_tuple", locked)
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=False)
+    assert code == 4 and "reading the checkpoint failed" in err and "Traceback" not in err
+    monkeypatch.setattr(AsyncSqliteSaver, "aget_tuple", original)
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=False)
+    assert code == 0, err
+    assert latest_json(tmp_path)["run"]["status"] == "completed" and len(model.calls) == 1
+
+
+def test_a_failed_input_check_is_exit_4(tmp_path):
+    good = pdf("good")
+    fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
+
+    class NoListing(LocalToolBox):
+        async def call(self, name, **args):
+            if name == t.LIST_FOLDER:
+                raise RuntimeError("connection closed (injected)")
+            return await super().call(name, **args)
+
+    model = FakeVisionModel(answers={sha(good): fields()})
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=False, tools=toolbox_factory(NoListing))
+    assert code == 4 and "checking the inputs of the month failed" in err and not model.calls
 
 
 def test_set_aside_refuses_a_linked_state_folder(tmp_path):

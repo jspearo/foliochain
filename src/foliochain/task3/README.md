@@ -224,7 +224,7 @@ Example (a run where nothing is unclear): `echo approve | uv run python -m folio
 | 0 | the run finished (approved or rejected), or the month was already finished: the CLI prints the latest report path and makes no model call |
 | 2 | usage or configuration error (invalid `--month`, missing inputs without `--demo`, an existing `<YYYY-MM>/` with no `.eml` e-mail or no valid `expected-monthly.yaml`, missing API key); no model call |
 | 3 | stdin ended while a gate is pending; the question is printed, the checkpoint and the valid decisions are kept |
-| 4 | a step failed (also demo preparation or writing the report); the error is printed, a failure report written if possible, and a re-run resumes |
+| 4 | a step failed (also demo preparation or writing the report); the error is printed, a failure report written if possible, and a re-run resumes. Also when the run cannot start or continue outside a step: the checkpoint database cannot be opened or read (for example a damaged file), or `folio-tools` does not start; the error names what failed, nothing is deleted or reset, and the checkpoint database is left as it is |
 | 130 | Ctrl-C; the checkpoint is kept |
 
 The checkpoint thread is derived from the month (`foliochain-task3-<YYYY-MM>`), so the same `--month` and

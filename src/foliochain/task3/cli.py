@@ -3,7 +3,8 @@
 Runs (or resumes) the monthly graph of one month with a SQLite checkpointer in ``<workdir>/.foliochain/``.
 Gate answers are read line by line from stdin, the same from a terminal or a pipe. Exit codes: 0 finished
 (approved, rejected or already finished), 2 usage or configuration error, 3 stdin ended at a pending gate,
-4 a step failed (a re-run resumes), 130 Ctrl-C (the checkpoint is kept).
+4 a step failed or the run could not start or continue (the checkpoint database cannot be opened or read,
+folio-tools did not start; nothing is deleted and a re-run resumes), 130 Ctrl-C (the checkpoint is kept).
 
 ``python -m foliochain.task3 set-aside --month YYYY-MM --workdir DIR`` is the one recovery that needs a decision:
 it renames a ``package/`` that does not match the expected package to ``package.set-aside-NNN/`` (nothing is
@@ -155,55 +156,88 @@ def _process(
     return asyncio.run(_run_graph(month, workdir, checkpoints, factory, toolbox_factory, io))
 
 
+class _Stage:
+    """What the CLI is doing outside a graph step, named in the error when that fails."""
+
+    def __init__(self) -> None:
+        self.name = "opening the checkpoint database"
+
+
 async def _run_graph(
     month: str, workdir: Path, checkpoints: Path, factory: ModelFactory, toolbox_factory: ToolBoxFactory, io: _Io
 ) -> int:
+    """Run or resume the month; a failure outside a graph step (SQLite, starting folio-tools, reading the checkpoint)
+    is exit 4 with the error on stderr. Nothing is deleted or reset: a re-run starts from the same state."""
+    stage = _Stage()
+    try:
+        async with AsyncSqliteSaver.from_conn_string(str(checkpoints)) as saver:
+            stage.name = "starting folio-tools"
+            async with toolbox_factory(workdir) as tools:
+                code = await _drive_graph(month, workdir, saver, tools, factory, io, stage)
+                stage.name = "stopping folio-tools"
+            stage.name = "closing the checkpoint database"
+        return code
+    except Exception as exc:  # the CLI's error contract: one message, an exit code, no traceback
+        io.error(
+            f"{stage.name} failed: {type(exc).__name__}: {exc}. The checkpoint database "
+            f"{p.STATE_DIR}/{p.CHECKPOINT_DB} and the working directory were kept as they are; run the same command "
+            "again to continue."
+        )
+        return EXIT_FAILED
+
+
+async def _drive_graph(
+    month: str, workdir: Path, saver: AsyncSqliteSaver, tools: ToolBox, factory: ModelFactory, io: _Io, stage: _Stage
+) -> int:
     config = g.thread_config(month)
     reports_dir = workdir / g.month_paths(str(workdir), month)["reports"]
-    async with AsyncSqliteSaver.from_conn_string(str(checkpoints)) as saver:
-        async with toolbox_factory(workdir) as tools:
-            app = g.build_graph(g.GraphDeps(tools, factory)).compile(checkpointer=saver)
-            snapshot = await app.aget_state(config)
-            payload: Any
-            if not snapshot.values or (not snapshot.next and "order" not in snapshot.values):
-                missing = await _missing_inputs(tools, month)
-                if missing:
-                    command = demo_command(month, demo_workdir(workdir))
-                    io.error(
-                        f"month {month} has no inputs in {workdir}: {missing}. Nothing was changed; --demo never "
-                        f"fills an existing {month}/ folder. To run the fictional demo month in a separate working "
-                        f"directory instead (repeating it is harmless), run: {command}"
-                    )
-                    return EXIT_USAGE
-                payload = g.initial_state(str(workdir), month)  # nothing collected yet: start (again)
-            elif not snapshot.next and snapshot.values.get("report"):
-                return _finished(io, snapshot.values, reports_dir, workdir, already=True)
-            elif not snapshot.next:  # ended without a report: write it now from the checkpointed state
-                io.say(f"Month {month} ended without a report; writing the report again ...")
-                await app.aupdate_state(config, {"report": None}, as_node=g.PACKAGE)  # next step: report
-                payload = None
-            elif snapshot.interrupts:
-                answer = _answer_gate(io, snapshot.interrupts[0].value)
-                if answer is None:
-                    return _eof(io, snapshot.interrupts[0].value)
-                payload = Command(resume=answer)
-            else:
-                io.say(f"Resuming month {month} at step {snapshot.next[0]} ...")
-                payload = None
-            while True:
-                try:
-                    await app.ainvoke(payload, config, durability="sync")  # every step on disk before the next
-                except Exception as exc:  # any step failure: report it, keep the checkpoint, exit 4
-                    return await _failed(io, app, config, tools, exc)
-                snapshot = await app.aget_state(config)
-                if snapshot.interrupts:
-                    question = snapshot.interrupts[0].value
-                    answer = _answer_gate(io, question)
-                    if answer is None:
-                        return _eof(io, question)
-                    payload = Command(resume=answer)
-                    continue
-                return _finished(io, snapshot.values, reports_dir, workdir, already=False)
+    app = g.build_graph(g.GraphDeps(tools, factory)).compile(checkpointer=saver)
+    stage.name = "reading the checkpoint"
+    snapshot = await app.aget_state(config)
+    payload: Any
+    if not snapshot.values or (not snapshot.next and "order" not in snapshot.values):
+        stage.name = "checking the inputs of the month"
+        missing = await _missing_inputs(tools, month)
+        if missing:
+            command = demo_command(month, demo_workdir(workdir))
+            io.error(
+                f"month {month} has no inputs in {workdir}: {missing}. Nothing was changed; --demo never "
+                f"fills an existing {month}/ folder. To run the fictional demo month in a separate working "
+                f"directory instead (repeating it is harmless), run: {command}"
+            )
+            return EXIT_USAGE
+        payload = g.initial_state(str(workdir), month)  # nothing collected yet: start (again)
+    elif not snapshot.next and snapshot.values.get("report"):
+        return _finished(io, snapshot.values, reports_dir, workdir, already=True)
+    elif not snapshot.next:  # ended without a report: write it now from the checkpointed state
+        io.say(f"Month {month} ended without a report; writing the report again ...")
+        stage.name = "updating the checkpoint"
+        await app.aupdate_state(config, {"report": None}, as_node=g.PACKAGE)  # next step: report
+        payload = None
+    elif snapshot.interrupts:
+        answer = _answer_gate(io, snapshot.interrupts[0].value)
+        if answer is None:
+            return _eof(io, snapshot.interrupts[0].value)
+        payload = Command(resume=answer)
+    else:
+        io.say(f"Resuming month {month} at step {snapshot.next[0]} ...")
+        payload = None
+    while True:
+        try:
+            await app.ainvoke(payload, config, durability="sync")  # every step on disk before the next
+        except Exception as exc:  # any step failure: report it, keep the checkpoint, exit 4
+            stage.name = "reporting the failed step"
+            return await _failed(io, app, config, tools, exc)
+        stage.name = "reading the checkpoint"
+        snapshot = await app.aget_state(config)
+        if snapshot.interrupts:
+            question = snapshot.interrupts[0].value
+            answer = _answer_gate(io, question)
+            if answer is None:
+                return _eof(io, question)
+            payload = Command(resume=answer)
+            continue
+        return _finished(io, snapshot.values, reports_dir, workdir, already=False)
 
 
 async def _missing_inputs(tools: ToolBox, month: str) -> str | None:
@@ -248,8 +282,15 @@ async def _set_aside_package(month: str, workdir_arg: Path, toolbox_factory: Too
         io.error(f"cannot use the working directory {workdir_arg}: {exc}")
         return EXIT_USAGE
     if checkpoints.is_file():
-        async with AsyncSqliteSaver.from_conn_string(str(checkpoints)) as saver:
-            saved = await saver.aget_tuple(g.thread_config(month))
+        try:
+            async with AsyncSqliteSaver.from_conn_string(str(checkpoints)) as saver:
+                saved = await saver.aget_tuple(g.thread_config(month))
+        except Exception as exc:  # without the checkpoint the completed package cannot be told apart: keep it
+            io.error(
+                f"reading the checkpoint database {p.STATE_DIR}/{p.CHECKPOINT_DB} failed: {type(exc).__name__}: "
+                f"{exc}. Nothing was set aside; {package}/ and the checkpoint database were kept as they are"
+            )
+            return EXIT_FAILED
         values = saved.checkpoint["channel_values"] if saved else {}
         if (values.get("package") or {}).get("status") == "completed":
             io.error(f"{package}/ is the completed package of month {month}; it is kept where it is")
