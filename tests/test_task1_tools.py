@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from decimal import Decimal
 from fractions import Fraction
@@ -268,6 +269,49 @@ def test_calculate_vat_tool_rejects_input(fixture_manifest, tool_input, message)
 def test_run_tool_rejects_unknown_tool(fixture_manifest):
     with pytest.raises(ToolInputError, match="unknown tool"):
         run_tool("delete_invoices", {}, fixture_manifest)
+
+
+def _cents(value: int) -> str:
+    return f"{value // 100}.{value % 100:02d}"
+
+
+@pytest.mark.parametrize(
+    "net",
+    [
+        "1000000000000000000000000000.00",  # 30 digits: the default context cannot even quantize it
+        "99999999999999999999999999.99",  # 28 digits each: only the sums need more
+        "123456789012345678901234567890123456789012345678901234567890.15",
+    ],
+)
+def test_invoice_totals_large_amounts(fixture_manifest, net):
+    """Every invoice gets the same large net and its correct VAT; the totals are checked in whole cents."""
+    net_cents = int(net.replace(".", ""))
+    docs = []
+    for doc in fixture_manifest.documents:
+        vat_cents = (net_cents * int(doc.vat_rate * 100) + 50) // 100  # half-up of a positive amount
+        amounts = (_cents(net_cents), _cents(vat_cents), _cents(net_cents + vat_cents))
+        docs.append(
+            dataclasses.replace(doc, net=Decimal(amounts[0]), vat=Decimal(amounts[1]), gross=Decimal(amounts[2]))
+        )
+    manifest = dataclasses.replace(fixture_manifest, documents=tuple(docs))
+
+    by_rate: dict[str, list[int]] = {}
+    for doc in docs:
+        if doc.duplicate_of is None:
+            sums = by_rate.setdefault(str(int(doc.vat_rate * 100)), [0, 0, 0])
+            for i, amount in enumerate((doc.net, doc.vat, doc.gross)):
+                sums[i] += int(str(amount).replace(".", ""))
+    totals = [sum(s[i] for s in by_rate.values()) for i in range(3)]
+
+    def as_json(sums):
+        return dict(zip(("net", "vat", "gross"), map(_cents, sums), strict=True))
+
+    expected = as_json(totals) | {"by_rate": {r: as_json(by_rate[r]) for r in sorted(by_rate, key=int, reverse=True)}}
+    result = invoice_totals(manifest, None)
+    assert result["invoice_count"] == 5
+    assert result["stated"] == expected and result["recomputed"] == expected
+    assert result["vat_mismatches"] == []
+    assert len(result["stated"]["net"]) > 29  # five such invoices need more than 28 digits
 
 
 # invoice_totals over a generated month

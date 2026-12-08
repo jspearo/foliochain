@@ -111,6 +111,13 @@ def _percent(rate: Decimal) -> int:
     return int(percent)
 
 
+def _cent_digits(amount: Decimal) -> int:
+    """How many digits ``amount`` has when quantized to cents."""
+    if not amount.is_finite():
+        raise ValueError(f"amount {amount} is not a finite number")
+    return max(amount.adjusted(), 0) + 3
+
+
 def invoice_totals(manifest: Manifest, supplier: Any) -> dict[str, Any]:
     """Stated and recomputed totals of the month's invoices, without duplicates, for one supplier or all.
 
@@ -130,26 +137,31 @@ def invoice_totals(manifest: Manifest, supplier: Any) -> dict[str, Any]:
     stated_by_rate: dict[int, _Sums] = {}
     recomputed_by_rate: dict[int, _Sums] = {}
     mismatches = []
-    for doc in unique:
-        rate = _percent(doc.vat_rate)
-        vat = Decimal(calculate_vat(_money(doc.net), rate, NET_TO_GROSS)["vat"])
-        # Stated amounts are summed as printed, even a gross that is not net + VAT; recomputed gross is net + VAT.
-        stated.add(doc.net, doc.vat, doc.gross)
-        recomputed.add(doc.net, vat, doc.net + vat)
-        stated_by_rate.setdefault(rate, _Sums()).add(doc.net, doc.vat, doc.gross)
-        recomputed_by_rate.setdefault(rate, _Sums()).add(doc.net, vat, doc.net + vat)
-        if vat != doc.vat:
-            mismatches.append(doc.id)
-    rates = sorted(stated_by_rate, reverse=True)
-    return {
-        "supplier": supplier,
-        "currencies": sorted({d.currency for d in unique}),
-        "invoice_count": len(unique),
-        "duplicates_excluded": len(invoices) - len(unique),
-        "stated": stated.to_json() | {"by_rate": {str(r): stated_by_rate[r].to_json() for r in rates}},
-        "recomputed": recomputed.to_json() | {"by_rate": {str(r): recomputed_by_rate[r].to_json() for r in rates}},
-        "vat_mismatches": mismatches,
-    }
+    # As in calculate_vat, the default 28-digit context could round long amounts or fail to quantize them. Each
+    # sum has at most the digits of its largest amount (in cents) plus the digits of the invoice count; ten more
+    # digits keep every sum, recomputed gross and quantize exact.
+    amounts = [a for d in unique for a in (d.net, d.vat, d.gross)]
+    with localcontext(prec=max(map(_cent_digits, amounts), default=1) + len(str(len(unique))) + 10, Emax=MAX_EMAX):
+        for doc in unique:
+            rate = _percent(doc.vat_rate)
+            vat = Decimal(calculate_vat(_money(doc.net), rate, NET_TO_GROSS)["vat"])
+            # Stated amounts are summed as printed, even a gross that is not net + VAT; recomputed gross is net + VAT.
+            stated.add(doc.net, doc.vat, doc.gross)
+            recomputed.add(doc.net, vat, doc.net + vat)
+            stated_by_rate.setdefault(rate, _Sums()).add(doc.net, doc.vat, doc.gross)
+            recomputed_by_rate.setdefault(rate, _Sums()).add(doc.net, vat, doc.net + vat)
+            if vat != doc.vat:
+                mismatches.append(doc.id)
+        rates = sorted(stated_by_rate, reverse=True)
+        return {
+            "supplier": supplier,
+            "currencies": sorted({d.currency for d in unique}),
+            "invoice_count": len(unique),
+            "duplicates_excluded": len(invoices) - len(unique),
+            "stated": stated.to_json() | {"by_rate": {str(r): stated_by_rate[r].to_json() for r in rates}},
+            "recomputed": recomputed.to_json() | {"by_rate": {str(r): recomputed_by_rate[r].to_json() for r in rates}},
+            "vat_mismatches": mismatches,
+        }
 
 
 # Tool definitions and dispatch
