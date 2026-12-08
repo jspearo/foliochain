@@ -7,6 +7,7 @@ index and identities; every other tool opens it read-only or fails when it does 
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -182,9 +183,9 @@ def add_origin(
 ) -> bool:
     """Append an e-mail origin unless the same one is stored; return whether it was added."""
     if message_id:
-        key = "\0".join(("message-id", message_id, attachment_name))
+        key = json.dumps(["message-id", message_id, attachment_name])
     else:
-        key = "\0".join(("headers", sender or "", subject or "", date or "", attachment_name))
+        key = json.dumps(["headers", sender, subject, date, attachment_name])
     cursor = conn.execute(
         "INSERT OR IGNORE INTO origins (sha256, origin_key, message_id, sender, subject, date, attachment_name) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
