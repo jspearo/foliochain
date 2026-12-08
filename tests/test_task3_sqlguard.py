@@ -12,7 +12,8 @@ ALLOWED = [
     "select category, count(*) from month_documents group by category order by 2 desc",
     "SELECT doc_id, corrected_gross, correction_unavailable_reason FROM month_documents "
     "WHERE corrected_gross > 100 ORDER BY corrected_gross DESC LIMIT 3",
-    'SELECT t."corrected_gross", t.correction_unavailable_reason FROM month_documents t WHERE t.corrected_gross IS NULL',
+    'SELECT t."corrected_gross", t.correction_unavailable_reason FROM month_documents t '
+    "WHERE t.corrected_gross IS NULL",
     "SELECT COUNT(*) FROM month_documents WHERE corrected_gross IS NULL",
     "SELECT supplier, stated_gross FROM month_documents WHERE stated_gross BETWEEN '1' AND '9' -- a comment",
     "SELECT doc_id FROM month_documents WHERE supplier IN (SELECT supplier FROM month_documents WHERE counted = 1)",
