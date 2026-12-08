@@ -29,4 +29,41 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run python -m pytest -q
-  # Jobs for task 2 (n8n / LangFlow import check) come with their issue; keep AGENTS.md in sync.
+
+  # Task 2 runtime (Postgres + LangFlow, task2/): real Docker, no secrets (random or fictional passwords only).
+  # The LangFlow flow load check comes with foliochain#7. Keep AGENTS.md "How to verify" in sync.
+  task2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: stack.ps1 unit tests (Pester, fake bw and fake docker)
+        env:
+          FOLIOCHAIN_TEST_PYTHON: ${{ github.workspace }}/.venv/bin/python
+        run: >-
+          pwsh -NoProfile -NonInteractive -Command
+          '$c = New-PesterConfiguration; $c.Run.Path = "tests/powershell/Stack.Tests.ps1"; $c.Run.Exit = $true;
+          $c.Output.Verbosity = "Normal"; Invoke-Pester -Configuration $c'
+      - name: Pull the pinned images
+        run: docker compose -f task2/docker-compose.yml pull --quiet
+      - name: Put a sentinel container and volume into the fixed-name project
+        run: |
+          docker volume create --label com.docker.compose.project=foliochain foliochain_postgres-data
+          docker create --name foliochain-sentinel --label com.docker.compose.project=foliochain postgres:17.12 true
+      - name: DB check (throw-away project; compares the fixed-name project before and after)
+        run: uv run python -m foliochain.task2.dbcheck
+      - name: The sentinel is untouched
+        run: |
+          docker container inspect foliochain-sentinel > /dev/null
+          docker volume inspect foliochain_postgres-data > /dev/null
+      - name: Remove the sentinel
+        if: always()
+        run: |
+          docker rm -f foliochain-sentinel || true
+          docker volume rm foliochain_postgres-data || true
+      - name: Integration test (stack.ps1 up, stop, up, reset with real Docker and a fake bw)
+        env:
+          FOLIOCHAIN_DOCKER_TESTS: "1"
+        run: uv run python -m pytest -q -rs tests/test_task2_docker.py
