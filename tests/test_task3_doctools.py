@@ -131,6 +131,23 @@ def test_links_to_an_input_folder_are_refused_as_destinations_and_move_sources(r
         folio.write_new_file("data/month/new.txt", "x")
 
 
+def test_rename_folder_refuses_a_folder_that_holds_a_linked_input_folder(root):
+    folio = FolioTools(root)
+    collect(folio)
+    os.makedirs(root / "data")
+    os.rename(root / MONTH, root / "data" / "month")
+    (root / MONTH).symlink_to("data/month", target_is_directory=True)
+    inputs = snapshot(root / MONTH)
+    for source in ("data", "data/month"):
+        with pytest.raises(ToolInputError, match="input folder"):
+            folio.rename_folder(source, "archive")
+    assert (root / "data" / "month").is_dir() and not (root / "archive").exists()
+    assert (root / MONTH).resolve() == (root / "data" / "month").resolve()
+    assert snapshot(root / MONTH) == inputs
+    os.makedirs(root / "data" / "other")
+    assert folio.rename_folder("data/other", "archive")["new_path"] == "archive"  # no inputs inside: allowed
+
+
 def test_a_move_never_takes_its_source_out_of_an_input_folder(root):
     folio = FolioTools(root)
     doc = collect(folio)[0]

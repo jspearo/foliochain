@@ -812,6 +812,8 @@ class FolioTools:
             raise ToolInputError(f"source {source} is not a folder")
         if os.path.lexists(target_path):
             raise ToolInputError(f"target {target} already exists; nothing was changed")
+        if self._holds_input_folder(source):
+            raise ToolInputError(f"source {source} contains a month input folder, which is never moved")
         self._destination(target)
         os.rename(source_path, target_path)
         return {"old_path": source, "new_path": target}
@@ -873,6 +875,13 @@ class FolioTools:
             return True
         inputs = [(ws.root / e.name).resolve() for e in os.scandir(ws.root) if _INPUT_FOLDER_RE.fullmatch(e.name)]
         return any(resolved.is_relative_to(folder) for folder in inputs)
+
+    def _holds_input_folder(self, relative: str) -> bool:
+        """Whether a folder contains a month input folder once links are resolved (renaming it would move inputs)."""
+        ws = self.workspace
+        folder = (ws.root / relative).resolve()
+        inputs = [(ws.root / e.name).resolve() for e in os.scandir(ws.root) if _INPUT_FOLDER_RE.fullmatch(e.name)]
+        return any(path.is_relative_to(folder) for path in inputs)
 
     def _write_new(self, target: str, data: bytes) -> str:
         """Create ``target`` with ``data`` in one step (temporary file, then hard link); never onto other content."""
