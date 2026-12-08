@@ -295,6 +295,22 @@ def test_ctrl_c_during_preparation_exits_130_without_inputs(tmp_path):
     assert not (tmp_path / MONTH).exists()
 
 
+def test_a_linked_staging_folder_is_refused_before_anything_is_deleted(tmp_path):
+    external = tmp_path / "external"
+    write(external / MONTH / "sentinel.txt", b"keep me")
+    workdir = tmp_path / "work"
+    (workdir / INDEX_DIR).mkdir(parents=True)
+    (workdir / INDEX_DIR / "staging").symlink_to(external, target_is_directory=True)
+
+    def must_not_run(month, staging):
+        raise AssertionError("preparation must not run")
+
+    code, _, err = run_cli(workdir, FakeVisionModel(), generate=must_not_run)
+    assert code == 4 and "must be a folder, not a link" in err
+    assert (external / MONTH / "sentinel.txt").read_bytes() == b"keep me"
+    assert not (workdir / MONTH).exists()
+
+
 def test_an_existing_input_location_is_used_as_it_is(tmp_path):
     def must_not_run(month, staging):
         raise AssertionError("preparation must not run")

@@ -42,8 +42,15 @@ def state_dir(workdir: Path) -> Path:
 
 
 def staging_dir(workdir: Path, month: str) -> Path:
+    """``.foliochain/staging/<month>``; refuses a staging folder (or state folder) that is a link or leaves it."""
     parse_month(month)  # a month is YYYY-MM, so the path cannot leave the staging folder
-    return state_dir(workdir) / STAGING_DIR / month
+    state = state_dir(workdir)
+    parent = state / STAGING_DIR
+    if parent.is_symlink() or (os.path.lexists(parent) and not parent.is_dir()):
+        raise PreparationError(f"{STATE_DIR}/{STAGING_DIR}/ must be a folder, not a link")
+    if parent.resolve() != state.resolve() / STAGING_DIR:
+        raise PreparationError(f"{STATE_DIR}/{STAGING_DIR}/ resolves outside the state folder")
+    return parent / month
 
 
 def prepare_demo_month(workdir: Path, month: str, generate: Generate = generate_month) -> bool:
@@ -51,11 +58,9 @@ def prepare_demo_month(workdir: Path, month: str, generate: Generate = generate_
     inputs = inputs_dir(workdir, month)
     if os.path.lexists(inputs):
         return False
-    staging = staging_dir(workdir, month)
     remove_abandoned_staging(workdir, month)
+    staging = staging_dir(workdir, month)  # checked again: nothing outside the staging folder is created
     staging.parent.mkdir(exist_ok=True)
-    if staging.parent.is_symlink():
-        raise PreparationError(f"{STATE_DIR}/{STAGING_DIR}/ must be a folder, not a link")
     staging.mkdir()
     generate(month, staging)  # #3's API; the returned manifest is deliberately dropped
     os.rename(staging, inputs)
@@ -63,7 +68,11 @@ def prepare_demo_month(workdir: Path, month: str, generate: Generate = generate_
 
 
 def remove_abandoned_staging(workdir: Path, month: str) -> None:
-    """Remove ``.foliochain/staging/<month>`` left by an earlier preparation (only that path, never anything else)."""
+    """Remove ``.foliochain/staging/<month>`` left by an earlier preparation (only that path, never anything else).
+
+    The staging folder and its parents are checked first (:func:`staging_dir`), so a planted link never makes this
+    delete anything outside ``.foliochain/staging/``; a link at the month path itself is removed, not followed.
+    """
     staging = staging_dir(workdir, month)
     if staging.is_symlink():
         staging.unlink()
