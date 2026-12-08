@@ -50,8 +50,9 @@ Everything is in [`loop.py`](loop.py), in `run_loop`. The four steps are marked 
 
 1. **Request:** `client.messages.create` sends the whole conversation with the system prompt, both tool definitions
    and `tool_choice` `auto`.
-2. **`tool_use`:** `stop_reason` is checked before any content is read. On `tool_use`, `_execute` runs every
-   `tool_use` block through `run_tool` in [`tools.py`](tools.py).
+2. **`tool_use`:** `stop_reason` is checked before any content is read, also with `--verbose`, whose dump runs
+   only in the branch that matched. On `tool_use`, `_execute` runs every `tool_use` block through `run_tool` in
+   [`tools.py`](tools.py).
 3. **`tool_result`:** the assistant content goes back into the history unchanged, including its `thinking` blocks.
    It is followed by one user message with all `tool_result` blocks, each with the matching `tool_use_id`.
 4. **Answer:** on `end_turn` the script prints the text of the answer. On `refusal`, `max_tokens` or any other stop

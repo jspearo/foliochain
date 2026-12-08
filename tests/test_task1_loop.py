@@ -303,6 +303,65 @@ def test_verbose_prints_raw_blocks_and_stop_reason_but_no_key(capsys):
     assert "x-api-key" not in out.lower() and "authorization" not in out.lower()
 
 
+class _StopReason(str):
+    """A stop_reason that records every comparison the loop makes with it."""
+
+    log: list
+
+    def __eq__(self, other):
+        self.log.append(("compare", other))
+        return str.__eq__(self, other)
+
+    __hash__ = str.__hash__
+
+
+class RecordedResponse:
+    """Wraps a response and records, in order, comparisons with stop_reason and reads of content."""
+
+    def __init__(self, response, log):
+        self._response, self._log = response, log
+
+    def __getattr__(self, name):
+        value = getattr(self._response, name)
+        if name == "content":
+            self._log.append(("content",))
+        if name == "stop_reason":
+            value = _StopReason(value)
+            value.log = self._log
+        return value
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "blocks", "code"),
+    [
+        ("tool_use", [thinking("plan"), VAT_CALL], 0),
+        ("end_turn", [text("Done.")], 0),
+        ("refusal", [text("I can")], 1),
+        ("max_tokens", [thinking("plan"), text("The totals are")], 1),
+        ("pause_turn", [text("Wait.")], 1),
+    ],
+)
+def test_verbose_checks_stop_reason_before_reading_content(stop_reason, blocks, code, capsys):
+    log: list = []
+    response = RecordedResponse(message(stop_reason, *blocks), log)
+    client = FakeClient([response, END] if stop_reason == "tool_use" else [response])
+
+    assert run(client, "--verbose") == code
+
+    # Every comparison with stop_reason comes before the first read of the content, the verbose dump included.
+    first_read = log.index(("content",))
+    assert all(entry == ("content",) for entry in log[first_read:])
+    known = ["tool_use", "end_turn", "refusal", "max_tokens"]
+    expected = known if stop_reason == "pause_turn" else known[: known.index(stop_reason) + 1]
+    assert log[:first_read] == [("compare", reason) for reason in expected]
+    out = capsys.readouterr().out
+    assert f"stop_reason: {stop_reason}" in out
+    assert out.count("  block: ") == len(blocks) + (1 if stop_reason == "tool_use" else 0)
+
+
+# Untrusted content
+
+
 # Untrusted content
 
 

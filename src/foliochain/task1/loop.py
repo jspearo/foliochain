@@ -128,8 +128,13 @@ def _api_error(exc: anthropic.APIError) -> str:
     return f"Claude API error ({type(exc).__name__}): {exc.message}"[:300]
 
 
-def _dump(response: Any) -> None:
-    """``--verbose``: the raw content blocks and ``stop_reason`` of one response (no headers, no key)."""
+def _dump(response: Any, verbose: bool) -> None:
+    """``--verbose``: the raw content blocks and ``stop_reason`` of one response (no headers, no key).
+
+    Called only inside the branch that already matched ``stop_reason``, so content is never read before that check.
+    """
+    if not verbose:
+        return
     print(f"  stop_reason: {response.stop_reason}")
     for block in response.content:
         print(f"  block: {json.dumps(block.model_dump(mode='json', exclude_none=True), ensure_ascii=False)}")
@@ -170,11 +175,11 @@ def run_loop(client: Any, model: str, question: str, manifest: Manifest, max_ite
             )
             input_tokens += response.usage.input_tokens
             output_tokens += response.usage.output_tokens
-            if verbose:
-                _dump(response)
 
-            # Step 2: check stop_reason before reading any content.
-            if response.stop_reason == "tool_use":
+            # Step 2: check stop_reason before reading any content (the --verbose dump included).
+            stop_reason = response.stop_reason
+            if stop_reason == "tool_use":
+                _dump(response, verbose)
                 results = [_execute(b, manifest) for b in response.content if b.type == "tool_use"]
                 # Step 3: the assistant turn goes back unchanged (thinking blocks included), then all results
                 # in one user message, each matching its tool_use_id.
@@ -182,17 +187,21 @@ def run_loop(client: Any, model: str, question: str, manifest: Manifest, max_ite
                 messages.append({"role": "user", "content": results})
                 continue
             # Step 4: the model has answered.
-            if response.stop_reason == "end_turn":
+            if stop_reason == "end_turn":
+                _dump(response, verbose)
                 answer = "\n".join(b.text for b in response.content if b.type == "text")
                 print(f"\nAnswer:\n{answer}")
                 return 0
-            if response.stop_reason == "refusal":
+            if stop_reason == "refusal":
+                _dump(response, verbose)
                 details = response.stop_details
                 category = details.category if details is not None and details.category else "not given"
                 return _fail(f"the model refused to answer (category: {category})")
-            if response.stop_reason == "max_tokens":
+            if stop_reason == "max_tokens":
+                _dump(response, verbose)
                 return _fail(f"the response hit max_tokens ({MAX_TOKENS}) before the model finished")
-            return _fail(f"unexpected stop_reason {response.stop_reason!r}; stopping")
+            _dump(response, verbose)
+            return _fail(f"unexpected stop_reason {stop_reason!r}; stopping")
         return _fail(f"stopped after --max-iterations {max_iterations} requests without a final answer")
     except anthropic.APIError as exc:
         return _fail(_api_error(exc))
