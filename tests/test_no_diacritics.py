@@ -29,7 +29,8 @@ def _is_variation_selector(char: str) -> bool:
 def _diacritics(text: str) -> set[str]:
     """Letters carrying a combining mark: precomposed (a-acute) or decomposed (a + combining acute).
 
-    Variation selectors are presentation hints, not diacritics, and stay allowed.
+    A combining mark on a non-letter (an arrow with a combining slash) and variation selectors
+    (presentation hints) are typography, not diacritics, and stay allowed.
     """
     found = set()
     previous = ""
@@ -37,11 +38,13 @@ def _diacritics(text: str) -> set[str]:
         if _is_letter(char):
             if any(unicodedata.category(c) == "Mn" for c in unicodedata.normalize("NFD", char)):
                 found.add(char)
-        elif unicodedata.category(char) == "Mn" and not _is_variation_selector(char):
-            if previous and _is_letter(previous):
-                found.add(previous + char)
-            else:
-                found.add(char)
+        elif (
+            unicodedata.category(char) == "Mn"
+            and not _is_variation_selector(char)
+            and previous
+            and _is_letter(previous)
+        ):
+            found.add(previous + char)
         if unicodedata.category(char) != "Mn":
             previous = char
     return found
@@ -78,6 +81,11 @@ def test_decomposed_accents_are_detected():
 def test_variation_selectors_are_allowed():
     # Arrow and check mark with the emoji presentation selector VS16.
     assert _diacritics("next \u2192\ufe0f done \u2714\ufe0f") == set()
+
+
+def test_combining_marks_on_non_letters_are_allowed():
+    # Rightwards arrow with a combining long solidus overlay, digit with a combining acute.
+    assert _diacritics("\u2192\u0338 and 1\u0301") == set()
 
 
 def test_non_utf8_file_is_reported(tmp_path):
