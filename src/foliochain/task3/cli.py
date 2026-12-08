@@ -29,9 +29,10 @@ from foliochain.demo import InvalidMonthError, generate_month, parse_month
 from foliochain.task3 import classification as c
 from foliochain.task3 import graph as g
 from foliochain.task3 import prepare as p
+from foliochain.task3 import tools as t
 from foliochain.task3.model import LiveModelFactory, ModelFactory
 from foliochain.task3.report import build_report, latest_report, write_revision
-from foliochain.task3.toolbox import ToolBox, mcp_toolbox
+from foliochain.task3.toolbox import ToolBox, ToolRefused, mcp_toolbox
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -165,6 +166,14 @@ async def _run_graph(
             snapshot = await app.aget_state(config)
             payload: Any
             if not snapshot.values or (not snapshot.next and "order" not in snapshot.values):
+                missing = await _missing_inputs(tools, month)
+                if missing:
+                    io.error(
+                        f"month {month} has no inputs in {workdir}: {missing}; put the month's .eml e-mails and "
+                        f"{t.EXPECTED_SUPPLIERS_FILE} into {month}/, or remove the folder {month}/ and use --demo "
+                        "to prepare the fictional demo month"
+                    )
+                    return EXIT_USAGE
                 payload = g.initial_state(str(workdir), month)  # nothing collected yet: start (again)
             elif not snapshot.next and snapshot.values.get("report"):
                 return _finished(io, snapshot.values, reports_dir, workdir, already=True)
@@ -194,6 +203,24 @@ async def _run_graph(
                     payload = Command(resume=answer)
                     continue
                 return _finished(io, snapshot.values, reports_dir, workdir, already=False)
+
+
+async def _missing_inputs(tools: ToolBox, month: str) -> str | None:
+    """Why the existing input folder cannot start a run (no ``.eml`` e-mail or no supplier config), checked by tools."""
+    try:
+        await tools.call(t.SUPPLIERS, month=month)
+    except ToolRefused as exc:
+        return str(exc)
+    pending = [month]
+    while pending:  # the folders collection walks; links are not followed, as in collection
+        listing = await tools.call(t.LIST_FOLDER, path=pending.pop())
+        for entry in listing["entries"]:
+            name = f"{listing['path']}/{entry['name']}"
+            if entry["type"] == "file" and name.lower().endswith(".eml"):
+                return None
+            if entry["type"] == "folder":
+                pending.append(name)
+    return f"the folder {month}/ holds no .eml e-mail"
 
 
 async def _set_aside_package(month: str, workdir_arg: Path, toolbox_factory: ToolBoxFactory, io: _Io) -> int:

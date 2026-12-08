@@ -240,6 +240,30 @@ def test_without_demo_a_month_without_inputs_is_a_usage_error(tmp_path):
     assert not (tmp_path / MONTH).exists()
 
 
+@pytest.mark.parametrize("demo", [False, True])
+def test_an_existing_month_folder_without_inputs_is_a_usage_error(tmp_path, demo):
+    (tmp_path / MONTH).mkdir()  # no supplier config, no e-mail
+    write(tmp_path / MONTH / "notes" / "readme.txt", "not an e-mail")
+    inputs = snapshot(tmp_path / MONTH)
+    model = FakeVisionModel()
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=demo)
+    assert code == 2 and "--demo" in err and t.EXPECTED_SUPPLIERS_FILE in err
+    assert model.calls == [] and not (tmp_path / OUT).exists()
+    assert snapshot(tmp_path / MONTH) == inputs
+
+    write(tmp_path / MONTH / t.EXPECTED_SUPPLIERS_FILE, expected_config("energy"))  # valid config, still no e-mail
+    inputs = snapshot(tmp_path / MONTH)
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=demo)
+    assert code == 2 and "--demo" in err and "no .eml e-mail" in err
+    assert model.calls == [] and not (tmp_path / OUT).exists()
+    assert snapshot(tmp_path / MONTH) == inputs
+
+    write(tmp_path / MONTH / "mail" / "a.EML", eml(subject="Invoice", attachments=[("a.txt", b"plain text")]))
+    code, _, err = run_cli(tmp_path, model, "exclude\napprove\n", demo=demo)  # now the run starts
+    assert code == 0, err
+    assert latest_json(tmp_path)["run"]["status"] == "completed"
+
+
 def test_a_finished_month_prints_the_latest_report_without_a_model_call(tmp_path):
     code, _, _ = run_cli(tmp_path, FakeVisionModel(answers=demo_answers()), "approve\n")
     assert code == 0

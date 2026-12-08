@@ -73,6 +73,11 @@ Because inputs and outputs are separate, checkpoints and file moves can never in
 `<workdir>/<YYYY-MM>/`. A published input location is always a complete month; an existing one is used as it is. The
 manifest that #3 writes stays in the inputs, but nothing in the graph reads it: every result comes from the e-mails.
 
+Before a fresh run starts, the CLI checks through `folio-tools` (`expected_suppliers`, `list_folder`) that the input
+folder has a valid `expected-monthly.yaml` and at least one `.eml` file (links are not followed, as in collection).
+Otherwise it exits with 2 before collection; `--demo` does not fill an existing folder, so the message says to add the
+inputs or to remove the folder and use `--demo`.
+
 ## Source order, document ids and duplicates
 
 - **Source order:** `.eml` files (the extension in any case, `.EML` too) sorted by file name (then by path), then
@@ -125,7 +130,8 @@ index works unchanged, with no `documents` rows and an empty `current_documents`
 a file, and none writes into an input folder): `collect_email_documents`, `read_document`, `move_document_by_id`
 (a repeated call finishes a partial move: a destination with the same SHA-256 only updates the index; a
 destination that is the source itself under another name, through a folder link, is left as it is),
-`copy_document_by_id`, `record_document_entry` (idempotent, never a second row), `write_new_file`, `rename_folder`,
+`copy_document_by_id`, `record_document_entry` (idempotent, never a second row), `write_new_file`, `rename_folder`
+(it also refuses a folder that contains an input folder once links are resolved, so inputs never move),
 `list_folder` (links and other non-regular entries are listed with their type and no SHA-256, never followed, so a
 package with an extra link never matches) and `expected_suppliers`.
 
@@ -203,7 +209,7 @@ Example (a run where nothing is unclear): `echo approve | uv run python -m folio
 | Code | Meaning |
 |---|---|
 | 0 | the run finished (approved or rejected), or the month was already finished: the CLI prints the latest report path and makes no model call |
-| 2 | usage or configuration error (invalid `--month`, missing inputs without `--demo`, missing API key); no model call |
+| 2 | usage or configuration error (invalid `--month`, missing inputs without `--demo`, an existing `<YYYY-MM>/` with no `.eml` e-mail or no valid `expected-monthly.yaml`, missing API key); no model call |
 | 3 | stdin ended while a gate is pending; the question is printed, the checkpoint and the valid decisions are kept |
 | 4 | a step failed (also demo preparation or writing the report); the error is printed, a failure report written if possible, and a re-run resumes |
 | 130 | Ctrl-C; the checkpoint is kept |
