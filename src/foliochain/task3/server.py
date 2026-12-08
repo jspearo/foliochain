@@ -23,6 +23,8 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from foliochain.task3 import index as idx
+from foliochain.task3 import monthtools as mt
 from foliochain.task3 import tools as t
 from foliochain.task3.workspace import INDEX_DB, INDEX_DIR, ToolInputError
 
@@ -164,6 +166,46 @@ DESCRIPTIONS = {
 }
 
 
+_MONTH_BOUND = (
+    " This tool belongs to a session bound to one month (the server's --month): any other month is refused "
+    "before anything is read, and only documents of that month are visible."
+)
+
+AGENT_DESCRIPTIONS = {
+    mt.QUERY: (
+        f"Run exactly one row-level SQL SELECT (SQLite) over the one relation {mt.VIEW}: the COUNTED documents of "
+        f"the session's month (duplicates and excluded documents are not in it; no other table, view or schema "
+        f"exists for the statement). At most {t.QUERY_ROW_LIMIT} rows; 'truncated' says whether more existed. "
+        f"Columns: {', '.join(idx.FACT_COLUMNS)}. Amounts (stated_* as read from the document, corrected_* "
+        "computed by code) are exact decimal strings; corrected_* are null when the correction is unavailable, "
+        "with correction_unavailable_reason (no_vat_breakdown, unsupported_vat_rate, not_classified, "
+        "invalid_stated_amounts), so select that column with them; discrepancy is 1 when corrected differ from "
+        "stated. Monetary columns are row-level only: SUM, TOTAL, AVG, MIN, MAX, arithmetic, CAST, CASE, aliases, "
+        f"subqueries or CTEs over them are refused; use {mt.TOTALS} for every total. COUNT(*) and GROUP BY "
+        f"non-monetary columns are allowed. {_READ_ONLY}" + _MONTH_BOUND + _UNTRUSTED
+    ),
+    mt.TOTALS: (
+        "The only source of monetary totals for the session's month: corrected net, VAT and gross of the counted "
+        "documents summed exactly per currency, overall and optionally per group (group_by: supplier, category, "
+        "document_type or vat_rate). complete is false when a counted document has no corrected amounts; such "
+        "documents are then listed under omitted with their stated_gross and correction_unavailable_reason and "
+        "are not in the total. discrepancies lists documents whose stated amounts differ from the corrected ones, "
+        f"with both. {_READ_ONLY}" + _MONTH_BOUND + _UNTRUSTED
+    ),
+    mt.COMPLETENESS: (
+        "Completeness of the session's month: the expected suppliers (id, name), which of them have a counted "
+        "document (present) and which do not (missing), and suppliers that are not expected (unexpected). "
+        f"Duplicates and excluded documents never make a supplier present. {_READ_ONLY}" + _MONTH_BOUND
+    ),
+    mt.NON_COUNTED: (
+        "Diagnostic only: the documents of the session's month that are NOT counted, each with doc_id, supplier, "
+        "document_number, stated_gross, reason (duplicate or excluded_by_human) and, for a duplicate, duplicate_of "
+        "(the original's doc_id). Use it only for questions about duplicates or exclusions; its amounts are never "
+        f"part of any total. {_READ_ONLY}" + _MONTH_BOUND + _UNTRUSTED
+    ),
+}
+
+
 class VatLine(TypedDict):
     net: Annotated[str, Field(description="Net amount as a decimal string, at most two decimals, e.g. '123.45'.")]
     rate: Annotated[int, Field(description="VAT rate in per cent.")]
@@ -189,8 +231,11 @@ def _call(name: str, function: Any, *args: Any, **kwargs: Any) -> dict[str, Any]
     return result
 
 
-def build_server(root: str | Path) -> FastMCP:
-    """A FastMCP server whose tools all work on the working directory ``root``."""
+def build_server(root: str | Path, month: str | None = None) -> FastMCP:
+    """A FastMCP server whose tools all work on the working directory ``root``.
+
+    With ``month`` it also serves the read-only tools of the Q&A agent (#10), bound to that month.
+    """
     folio = t.FolioTools(root)
     mcp = FastMCP(SERVER_NAME, log_level="WARNING")
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -306,7 +351,34 @@ def build_server(root: str | Path) -> FastMCP:
     def query_index(sql: Annotated[str, Field(description="One SQLite SELECT statement.")]) -> dict[str, Any]:
         return _call(t.QUERY, folio.query_index, sql)
 
+    if month is not None:
+        _add_month_tools(mcp, mt.MonthTools(root, month), read_only)
     return mcp
+
+
+def _add_month_tools(mcp: FastMCP, month_tools: mt.MonthTools, read_only: ToolAnnotations) -> None:
+    @mcp.tool(name=mt.QUERY, description=AGENT_DESCRIPTIONS[mt.QUERY], annotations=read_only)
+    def query_month_documents(
+        month: Month, sql: Annotated[str, Field(description=f"One SQLite SELECT statement over {mt.VIEW}.")]
+    ) -> dict[str, Any]:
+        return _call(mt.QUERY, month_tools.query_month_documents, month, sql)
+
+    @mcp.tool(name=mt.TOTALS, description=AGENT_DESCRIPTIONS[mt.TOTALS], annotations=read_only)
+    def month_totals(
+        month: Month,
+        group_by: Annotated[
+            str | None, Field(description="Optional grouping: supplier, category, document_type or vat_rate.")
+        ] = None,
+    ) -> dict[str, Any]:
+        return _call(mt.TOTALS, month_tools.month_totals, month, group_by)
+
+    @mcp.tool(name=mt.COMPLETENESS, description=AGENT_DESCRIPTIONS[mt.COMPLETENESS], annotations=read_only)
+    def month_completeness(month: Month) -> dict[str, Any]:
+        return _call(mt.COMPLETENESS, month_tools.month_completeness, month)
+
+    @mcp.tool(name=mt.NON_COUNTED, description=AGENT_DESCRIPTIONS[mt.NON_COUNTED], annotations=read_only)
+    def list_non_counted_documents(month: Month) -> dict[str, Any]:
+        return _call(mt.NON_COUNTED, month_tools.list_non_counted_documents, month)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -317,12 +389,19 @@ class _Parser(argparse.ArgumentParser):
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _Parser(prog="python -m foliochain.task3.server", description="The folio-tools MCP server (stdio).")
     parser.add_argument("--root", required=True, type=Path, help="working directory all tools are confined to")
+    parser.add_argument("--month", help="also serve the Q&A agent's read-only tools, bound to this month (YYYY-MM)")
     args = parser.parse_args(argv)
     if not args.root.is_dir():
         print(f"{parser.prog}: error: --root {args.root} does not exist or is not a directory", file=sys.stderr)
         return 2
+    if args.month is not None:
+        try:
+            t.check_month(args.month)
+        except ToolInputError as exc:
+            print(f"{parser.prog}: error: --month: {exc}", file=sys.stderr)
+            return 2
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="%(name)s: %(message)s")
-    build_server(args.root).run("stdio")
+    build_server(args.root, args.month).run("stdio")
     return 0
 
 

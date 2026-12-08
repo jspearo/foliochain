@@ -25,7 +25,7 @@ CORRECTION_UNAVAILABLE_REASONS = (NO_VAT_BREAKDOWN, UNSUPPORTED_VAT_RATE, NOT_CL
 
 @dataclass(frozen=True)
 class Correction:
-    """Corrected net, VAT and gross (decimal strings) or ``reason``; ``discrepancy`` when they differ from the stated."""
+    """Corrected net, VAT and gross (decimal strings) or ``reason``; ``discrepancy`` when they differ from stated."""
 
     net: str | None
     vat: str | None
