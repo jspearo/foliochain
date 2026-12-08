@@ -204,7 +204,6 @@ class _Mail:
 class _Planner:
     def __init__(self, month: str, seed: int) -> None:
         self.year, self.mon = parse_month(month)
-        self.month = month
         self.rng = random.Random(f"foliochain-demo:{month}:{seed}")
         self.last_day = calendar.monthrange(self.year, self.mon)[1]
 

@@ -13,6 +13,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
 from email.utils import format_datetime, formataddr
@@ -22,12 +23,12 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 from foliochain.demo.model import Document, Party
 
 
-def rate_label(rate) -> str:
+def rate_label(rate: Decimal) -> str:
     """``Decimal("0.23")`` → ``"23 %"``."""
     return f"{(rate * 100).normalize():f} %"
 
 
-def money(amount) -> str:
+def money(amount: Decimal) -> str:
     return f"{amount:.2f} EUR"
 
 
