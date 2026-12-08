@@ -4,6 +4,10 @@ Runs (or resumes) the monthly graph of one month with a SQLite checkpointer in `
 Gate answers are read line by line from stdin, the same from a terminal or a pipe. Exit codes: 0 finished
 (approved, rejected or already finished), 2 usage or configuration error, 3 stdin ended at a pending gate,
 4 a step failed (a re-run resumes), 130 Ctrl-C (the checkpoint is kept).
+
+``python -m foliochain.task3 set-aside --month YYYY-MM --workdir DIR`` is the one recovery that needs a decision:
+it renames a ``package/`` that does not match the expected package to ``package.set-aside-NNN/`` (nothing is
+deleted), so that ``process`` can build the package again. Repeating it is harmless.
 """
 
 from __future__ import annotations
@@ -81,6 +85,11 @@ def main(
     process.add_argument("--month", required=True, help="the month as YYYY-MM")
     process.add_argument("--workdir", required=True, type=Path, help="working directory (created if missing)")
     process.add_argument("--demo", action="store_true", help="prepare the fictional demo month if it has no inputs")
+    set_aside = commands.add_parser(
+        "set-aside", help="keep a package/ that does not match under package.set-aside-NNN/ (nothing is deleted)"
+    )
+    set_aside.add_argument("--month", required=True, help="the month as YYYY-MM")
+    set_aside.add_argument("--workdir", required=True, type=Path, help="the working directory of process")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse already printed the message
@@ -90,6 +99,12 @@ def main(
     except InvalidMonthError as exc:
         io.error(str(exc))
         return EXIT_USAGE
+    if args.command == "set-aside":
+        try:
+            return asyncio.run(_set_aside_package(args.month, args.workdir, toolbox_factory or mcp_toolbox, io))
+        except KeyboardInterrupt:
+            io.error("interrupted (Ctrl-C); run the same command again")
+            return EXIT_INTERRUPTED
     factory = model_factory or LiveModelFactory()
     try:
         factory.check()
@@ -150,11 +165,12 @@ async def _run_graph(month: str, workdir: Path, factory: ModelFactory, toolbox_f
             payload: Any
             if not snapshot.values or (not snapshot.next and "order" not in snapshot.values):
                 payload = g.initial_state(str(workdir), month)  # nothing collected yet: start (again)
-            elif not snapshot.next:
-                if not snapshot.values.get("report"):
-                    io.error("the checkpoint has no pending step and no report; move .foliochain/ aside to restart")
-                    return EXIT_FAILED
+            elif not snapshot.next and snapshot.values.get("report"):
                 return _finished(io, snapshot.values, reports_dir, workdir, already=True)
+            elif not snapshot.next:  # ended without a report: write it now from the checkpointed state
+                io.say(f"Month {month} ended without a report; writing the report again ...")
+                await app.aupdate_state(config, {"report": None}, as_node=g.PACKAGE)  # next step: report
+                payload = None
             elif snapshot.interrupts:
                 answer = _answer_gate(io, snapshot.interrupts[0].value)
                 if answer is None:
@@ -177,6 +193,34 @@ async def _run_graph(month: str, workdir: Path, factory: ModelFactory, toolbox_f
                     payload = Command(resume=answer)
                     continue
                 return _finished(io, snapshot.values, reports_dir, workdir, already=False)
+
+
+async def _set_aside_package(month: str, workdir_arg: Path, toolbox_factory: ToolBoxFactory, io: _Io) -> int:
+    """Rename the month's ``package/`` aside unless the checkpoint says it is the completed package of the run."""
+    if not workdir_arg.is_dir():
+        io.error(f"the working directory {workdir_arg} does not exist")
+        return EXIT_USAGE
+    workdir = workdir_arg.resolve(strict=True)
+    package = g.month_paths(str(workdir), month)["package"]
+    checkpoints = workdir / p.STATE_DIR / p.CHECKPOINT_DB
+    if checkpoints.is_file():
+        async with AsyncSqliteSaver.from_conn_string(str(checkpoints)) as saver:
+            saved = await saver.aget_tuple(g.thread_config(month))
+        values = saved.checkpoint["channel_values"] if saved else {}
+        if (values.get("package") or {}).get("status") == "completed":
+            io.error(f"{package}/ is the completed package of month {month}; it is kept where it is")
+            return EXIT_USAGE
+    try:
+        async with toolbox_factory(workdir) as tools:
+            moved = await g.set_aside(tools, package)
+    except Exception as exc:  # a refused or failed rename changes nothing
+        io.error(f"setting {package}/ aside failed: {type(exc).__name__}: {exc}")
+        return EXIT_FAILED
+    if moved is None:
+        io.say(f"There is no {package}/ to set aside; run process to build the package.")
+    else:
+        io.say(f"{package}/ is kept as {moved}/. Run process again to build the package.")
+    return EXIT_OK
 
 
 def _finished(io: _Io, values: dict[str, Any], reports_dir: Path, workdir: Path, *, already: bool) -> int:

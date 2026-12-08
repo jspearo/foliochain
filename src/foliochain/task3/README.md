@@ -201,6 +201,32 @@ The checkpoint thread is derived from the month (`foliochain-task3-<YYYY-MM>`), 
 `--workdir` resume at the pending gate or the failed step. The graph runs with `durability="sync"`: every finished
 step is on disk before the next one starts, so Ctrl-C loses at most the step that was running.
 
+## Recovery
+
+Running the same `process` command again is the recovery for every failure; no file has to be moved, copied or
+deleted by hand:
+
+- a failed or interrupted demo preparation: the abandoned `.foliochain/staging/<YYYY-MM>/` is removed and the month
+  prepared again (a `staging/` that is a link is refused before anything is removed);
+- a failed step, Ctrl-C or EOF at a gate: the run resumes at the failed step or the pending gate;
+- an interrupted package build: a `package.partial/` with matching files is completed, one with anything else is
+  renamed to `package.partial.set-aside-NNN/` and the package built afresh; a temporary file left by a killed
+  process stays in `.foliochain/tmp/` and is never read;
+- a checkpoint that ended without a report: the report is written again from the checkpointed state.
+
+Only an existing `package/` that does not match the expected package needs a decision, because it may hold someone's
+files. The run then fails (exit 4) and nothing is overwritten. After checking the folder, keep it under a new name
+and run the same `process` command again (through the launcher, as in [Live run](#live-run)):
+
+```powershell
+uv run python -m foliochain.task3 set-aside --month 2026-11 --workdir data/task3
+pwsh scripts/Invoke-Foliochain.ps1 uv run python -m foliochain.task3 process --month 2026-11 --workdir data/task3
+```
+
+`set-aside` renames `output/<YYYY-MM>/package/` to the next free `package.set-aside-NNN/` through `folio-tools`
+(nothing is deleted), needs no API key and makes no model call. Repeating it is harmless: without a `package/` it
+only says so. It refuses (exit 2) to move the completed package of a finished run.
+
 ## Live run
 
 **Jano starts the live run; it calls the Claude API and costs API credit.** The launcher of #2 gives the API key

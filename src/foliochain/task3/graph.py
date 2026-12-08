@@ -60,6 +60,7 @@ OUTPUT_ROOT = "output"
 INDEX_CSV = "index.csv"
 # Suffix of a folder that was renamed aside instead of being deleted or overwritten (``package.set-aside-001``).
 SET_ASIDE = "set-aside"
+SET_ASIDE_COMMAND = "uv run python -m foliochain.task3 set-aside"
 INDEX_CSV_COLUMNS = (
     "new_name",
     "original_attachment",
@@ -465,8 +466,9 @@ def build_graph(deps: GraphDeps) -> StateGraph:
         if existing["exists"]:
             if _contents(existing) != expected:
                 raise PackageError(
-                    f"{paths['package']}/ already exists and does not match the expected package; "
-                    "nothing was overwritten. Move it aside and run again."
+                    f"{paths['package']}/ already exists and does not match the expected package; nothing was "
+                    f"overwritten. Check it, keep it under a new name with `{SET_ASIDE_COMMAND} --month "
+                    f"{state['month']} --workdir <workdir>` and run process again"
                 )
         else:
             partial = await tools.call(t.LIST_FOLDER, path=paths["package_partial"])

@@ -16,10 +16,12 @@ from pathlib import Path
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 from task3_graph_support import (
     MONTH,
     FailingToolBox,
+    FakeFactory,
     FakeVisionModel,
     answer_for,
     comparable,
@@ -243,8 +245,6 @@ def test_a_finished_month_prints_the_latest_report_without_a_model_call(tmp_path
     assert code == 0
     model = FakeVisionModel()
     out, err = io.StringIO(), io.StringIO()
-    from task3_graph_support import FakeFactory
-
     factory = FakeFactory(model)
     code = cli.main(
         ["process", "--month", MONTH, "--workdir", str(tmp_path)],
@@ -665,14 +665,74 @@ def test_resume_after_a_failure_during_packaging(tmp_path, uninterrupted):
     assert len(list((tmp_path / OUT / "package").iterdir())) == len(packaged) + 1
 
 
+def set_aside_cli(workdir: Path) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["set-aside", "--month", MONTH, "--workdir", str(workdir)]
+    code = cli.main(argv, toolbox_factory=toolbox_factory(), stdin=io.StringIO(""), stdout=out, stderr=err)
+    return code, out.getvalue(), err.getvalue()
+
+
 def test_an_existing_package_that_does_not_match_fails_and_is_not_overwritten(tmp_path):
     good = pdf("good")
     fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
     write(tmp_path / OUT / "package" / "stray.pdf", b"someone else's file")
-    code, _, err = run_cli(tmp_path, FakeVisionModel(answers={sha(good): fields()}), "approve\n", demo=False)
+    model = FakeVisionModel(answers={sha(good): fields()})
+    code, _, err = run_cli(tmp_path, model, "approve\n", demo=False)
     assert code == 4 and "does not match the expected package" in err
+    assert f"uv run python -m foliochain.task3 set-aside --month {MONTH}" in err
     assert sorted(p.name for p in (tmp_path / OUT / "package").iterdir()) == ["stray.pdf"]
     assert latest_json(tmp_path)["package"]["status"] == "failed"
+
+    # The recovery command keeps the folder under a new name; repeating it changes nothing.
+    code, out, err = set_aside_cli(tmp_path)
+    assert code == 0 and f"kept as {OUT}/package.set-aside-001/" in out, err
+    assert (tmp_path / OUT / "package.set-aside-001" / "stray.pdf").read_bytes() == b"someone else's file"
+    code, out, _ = set_aside_cli(tmp_path)
+    assert code == 0 and "no " in out and not (tmp_path / OUT / "package.set-aside-002").exists()
+    code, _, err = run_cli(tmp_path, model, "", demo=False)
+    assert code == 0, err
+    assert latest_json(tmp_path)["package"]["status"] == "completed"
+    assert "stray.pdf" not in [p.name for p in (tmp_path / OUT / "package").iterdir()]
+
+    # A completed package is never set aside.
+    code, _, err = set_aside_cli(tmp_path)
+    assert code == 2 and "completed package" in err
+    assert (tmp_path / OUT / "package").is_dir() and not (tmp_path / OUT / "package.set-aside-002").exists()
+
+
+def test_set_aside_refuses_an_invalid_month_or_a_missing_workdir(tmp_path):
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["set-aside", "--month", "2026-13", "--workdir", str(tmp_path)]
+    assert cli.main(argv, toolbox_factory=toolbox_factory(), stdout=out, stderr=err) == 2
+    code, _, err = set_aside_cli(tmp_path / "missing")
+    assert code == 2 and "does not exist" in err and not (tmp_path / "missing").exists()
+
+
+def test_a_finished_checkpoint_without_a_report_writes_the_report_again(tmp_path):
+    good = pdf("good")
+    fixture_month(tmp_path, {"1.eml": [("good.pdf", good)]})
+    model = FakeVisionModel(answers={sha(good): fields()})
+    assert run_cli(tmp_path, model, "approve\n", demo=False)[0] == 0
+    calls = len(model.calls)
+
+    async def drop_report():
+        async with AsyncSqliteSaver.from_conn_string(str(tmp_path / INDEX_DIR / "checkpoints.sqlite")) as saver:
+            app = g.build_graph(g.GraphDeps(LocalToolBox(tmp_path), FakeFactory(model))).compile(checkpointer=saver)
+            config = g.thread_config(MONTH)
+            await app.aupdate_state(config, {"report": None}, as_node=g.REPORT)
+            snapshot = await app.aget_state(config)
+            assert not snapshot.next and not snapshot.values.get("report")
+
+    asyncio.run(drop_report())
+    code, out, err = run_cli(tmp_path, model, "", demo=False)
+    assert code == 0, err
+    assert "writing the report again" in out
+    assert latest_report(reports_dir(tmp_path)).number == 2 and len(model.calls) == calls
+    assert comparable(latest_json(tmp_path)) == comparable(
+        json.loads((reports_dir(tmp_path) / "report-001.json").read_text())
+    )
+    assert run_cli(tmp_path, model, "", demo=False)[0] == 0
+    assert latest_report(reports_dir(tmp_path)).number == 2  # finished now: nothing is written again
 
 
 def test_a_crash_inside_a_package_write_resumes_without_manual_cleanup(tmp_path, monkeypatch):
