@@ -3,6 +3,10 @@
 Run: ``python -m foliochain.task3.server --root <working dir>``. stdout carries only the MCP protocol; logs go to
 stderr and never contain document or e-mail content. Tool descriptions are fixed text; document and e-mail text
 only ever appears in named fields of a tool result.
+
+Working-dir layout (#3): each month is a folder ``<YYYY-MM>/`` as written by ``foliochain.demo``; its document
+files are every PDF or image file under it, its expected-suppliers config is ``<YYYY-MM>/expected-monthly.yaml``
+and its e-mails are ``.eml`` files (``<YYYY-MM>/emails/`` in the demo). The index lives in ``.foliochain/``.
 """
 
 from __future__ import annotations
