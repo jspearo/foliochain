@@ -3,15 +3,23 @@
 :class:`FolioTools` holds one working directory; each public method is one tool, returns JSON-serialisable data
 (amounts as decimal strings) and raises :class:`~foliochain.task3.workspace.ToolInputError` for a refused call.
 List, extract, move and record are mutating; query, completeness and VAT never write anything.
+
+The document tools of the monthly graph (#9) work on rows of the ``documents`` table, keyed by document id:
+collect, move/copy by id, record entry, write a new file and rename a folder are mutating; read document, list
+folder and expected suppliers are read-only. They never delete a document, never overwrite a file and never
+write into a month's input folder (a top-level ``YYYY-MM/``). A repeated call after a partial failure finishes
+the operation: a destination that already holds the same content counts as done.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
 import sqlite3
 import time
+import uuid
 from collections import defaultdict
 from datetime import date
 from decimal import MAX_EMAX, MIN_EMIN, Decimal, localcontext
@@ -25,7 +33,7 @@ from foliochain.task1.tools import NET_TO_GROSS, VAT_RATES, calculate_vat
 from foliochain.task1.tools import ToolInputError as VatInputError
 from foliochain.task3 import index as idx
 from foliochain.task3.messages import EmlFolderSource, MessageSource, parse_message, safe_filename
-from foliochain.task3.workspace import Skipped, ToolInputError, Workspace, sha256_file
+from foliochain.task3.workspace import INDEX_DIR, Skipped, ToolInputError, Workspace, sha256_file
 
 # Names of the tools, defined once; the loader's read-only set is READ_ONLY_TOOLS.
 LIST = "list_month_documents"
@@ -35,8 +43,54 @@ RECORD = "record_document"
 COMPLETENESS = "check_completeness"
 VAT = "calculate_vat_totals"
 QUERY = "query_index"
-MUTATING_TOOLS = (LIST, EXTRACT, MOVE, RECORD)
-READ_ONLY_TOOLS = (QUERY, COMPLETENESS, VAT)
+COLLECT = "collect_email_documents"
+MOVE_BY_ID = "move_document_by_id"
+COPY_BY_ID = "copy_document_by_id"
+RECORD_ENTRY = "record_document_entry"
+WRITE_FILE = "write_new_file"
+RENAME_FOLDER = "rename_folder"
+READ_DOCUMENT = "read_document"
+LIST_FOLDER = "list_folder"
+SUPPLIERS = "expected_suppliers"
+MUTATING_TOOLS = (LIST, EXTRACT, MOVE, RECORD, COLLECT, MOVE_BY_ID, COPY_BY_ID, RECORD_ENTRY, WRITE_FILE, RENAME_FOLDER)
+READ_ONLY_TOOLS = (QUERY, COMPLETENESS, VAT, READ_DOCUMENT, LIST_FOLDER, SUPPLIERS)
+
+# Statuses a document row can be recorded with (the graph's statuses, see the task3 README).
+DOCUMENT_STATUSES = frozenset(
+    {
+        "collected",
+        "classified",
+        "unclear",
+        "decided",
+        "excluding",
+        "excluded",
+        "duplicating",
+        "duplicate",
+        "filing",
+        "filed",
+        "recorded",
+        "packaged",
+    }
+)
+CLASSIFICATION_FIELDS = (
+    "document_type",
+    "supplier",
+    "document_number",
+    "issue_date",
+    "net",
+    "vat_rate",
+    "vat",
+    "total",
+    "currency",
+)
+CURRENT_DOCUMENTS = "current_documents"
+# Temporary files of write_new_file, inside the index folder.
+TEMPORARY_DIR = "tmp"
+_INPUT_FOLDER_RE = re.compile(r"[0-9]{4}-[0-9]{2}")
+_RATE_RE = re.compile(r"[0-9]+(\.[0-9]{1,4})?")
+_DOC_ID_RE = re.compile(r"[0-9a-f]{16}")
+# Whether os.rename refuses an existing target (Windows); elsewhere it replaces it, so it is never used to publish.
+RENAME_NEVER_REPLACES = os.name == "nt"
 
 # Document files in a month folder (#3 renders PDF and JPG; the others are common scan formats).
 DOCUMENT_EXTENSIONS = frozenset({".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic"})
@@ -361,6 +415,9 @@ class FolioTools:
         ws = self.workspace
         with idx.open_read_only(ws) as conn:
             expected = self._expected_suppliers(month)
+            documents = idx.month_documents(conn, month)
+            if documents:
+                return self._document_completeness(month, expected, documents)
             rows = conn.execute(
                 "SELECT i.sha256, i.classified, i.supplier_id, i.invoice_number, l.path "
                 "FROM identities i JOIN locations l ON l.sha256 = i.sha256 WHERE i.month = ? ORDER BY l.path",
@@ -408,11 +465,51 @@ class FolioTools:
             "duplicates": byte_groups + business_groups,
         }
 
+    def _document_completeness(
+        self, month: str, expected: list[str], documents: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Completeness over the ``documents`` rows of a month (#9): only counted rows whose file is current."""
+        ws = self.workspace
+        current = [d for d in documents if d["counted"] and ws.hash_location(str(d["path"])) == d["sha256"]]
+        classified = [d for d in current if d["classified"] and d["supplier"]]
+        suppliers = {str(d["supplier"]) for d in classified}
+        by_hash: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        by_number: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for doc in current:
+            by_hash[str(doc["sha256"])].append(doc)
+        for doc in classified:
+            if doc["document_number"]:
+                by_number[(str(doc["supplier"]), str(doc["document_number"]))].append(doc)
+        duplicates = [
+            {"kind": "byte", "sha256": digest, "doc_ids": [d["doc_id"] for d in docs]}
+            for digest, docs in sorted(by_hash.items())
+            if len(docs) > 1
+        ] + [
+            {"kind": "business", "supplier": key[0], "document_number": key[1], "doc_ids": [d["doc_id"] for d in docs]}
+            for key, docs in sorted(by_number.items())
+            if len(docs) > 1
+        ]
+        return {
+            "month": month,
+            "config": self._config_relative(month),
+            "present": [s for s in expected if s in suppliers],
+            "missing": [s for s in expected if s not in suppliers],
+            "unexpected": sorted(suppliers - set(expected)),
+            "unclassified": [{"doc_id": d["doc_id"], "path": d["path"]} for d in current if not d["classified"]],
+            "duplicates": duplicates,
+            "counted_documents": len(current),
+            "not_counted_documents": len(documents) - len([d for d in documents if d["counted"]]),
+        }
+
     def _config_relative(self, month: str) -> str:
         return f"{month}/{EXPECTED_SUPPLIERS_FILE}"
 
     def _expected_suppliers(self, month: str) -> list[str]:
         """The supplier ids of #3's expected-suppliers config, in config order; a tool error names the path."""
+        return [entry["id"] for entry in self._expected_supplier_entries(month)]
+
+    def _expected_supplier_entries(self, month: str) -> list[dict[str, str | None]]:
+        """``{id, name}`` of every supplier in the expected-suppliers config, in config order."""
         ws = self.workspace
         relative = self._config_relative(month)
         path = ws.internal_path(ws.root / relative, "expected-suppliers config")
@@ -427,7 +524,8 @@ class FolioTools:
             raise ToolInputError(malformed + "not readable YAML") from None
         if not isinstance(data, dict) or not isinstance(data.get("suppliers"), list):
             raise ToolInputError(malformed + "expected a mapping with a 'suppliers' list")
-        ids = []
+        ids: list[str] = []
+        entries: list[dict[str, str | None]] = []
         for entry in data["suppliers"]:
             supplier_id = entry.get("id") if isinstance(entry, dict) else None
             if not isinstance(supplier_id, str) or not supplier_id.strip():
@@ -435,7 +533,9 @@ class FolioTools:
             if supplier_id in ids:
                 raise ToolInputError(malformed + f"supplier id {supplier_id!r} appears twice")
             ids.append(supplier_id)
-        return ids
+            name = entry.get("name")
+            entries.append({"id": supplier_id, "name": name[:_MAX_TEXT] if isinstance(name, str) else None})
+        return entries
 
     # calculate_vat_totals (read-only, no files)
 
@@ -487,6 +587,19 @@ class FolioTools:
                 f"INSERT INTO temp.{CURRENT_LOCATIONS} VALUES (?, ?, ?)",
                 [row for row in stored if _valid(ws, row[0], row[1])],
             )
+            columns = ", ".join(idx.DOCUMENT_COLUMNS)
+            if idx.has_documents(conn):
+                conn.execute(f"CREATE TEMP TABLE {CURRENT_DOCUMENTS} AS SELECT {columns} FROM documents WHERE 0")
+                documents = conn.execute(f"SELECT {columns} FROM documents WHERE counted = 1").fetchall()
+            else:  # a V1 index: no documents yet, the temporary table is empty
+                conn.execute(f"CREATE TEMP TABLE {CURRENT_DOCUMENTS} ({columns})")
+                documents = []
+            path_at = idx.DOCUMENT_COLUMNS.index("path")
+            sha_at = idx.DOCUMENT_COLUMNS.index("sha256")
+            conn.executemany(
+                f"INSERT INTO temp.{CURRENT_DOCUMENTS} VALUES ({', '.join('?' * len(idx.DOCUMENT_COLUMNS))})",
+                [row for row in documents if _valid(ws, row[path_at], row[sha_at])],
+            )
             conn.execute("PRAGMA query_only = ON")
             conn.set_authorizer(_select_only)
             deadline = time.monotonic() + QUERY_TIME_LIMIT
@@ -512,6 +625,353 @@ class FolioTools:
             "row_limit": QUERY_ROW_LIMIT,
         }
 
+    # Documents of the monthly graph (#9)
+
+    def collect_email_documents(self, month: str, source_folder: str, target_folder: str) -> dict[str, Any]:
+        """Extract every attachment of the ``.eml`` files under ``source_folder`` into its own folder, one row each.
+
+        Source order: ``.eml`` files sorted by file name (then path), attachments by position in the message.
+        """
+        month = check_month(month)
+        ws = self.workspace
+        source = ws.user_path(source_folder, "source_folder")
+        target = self._output_path(target_folder, "target_folder")
+        source_dir = ws.contained(source)
+        if source_dir is None or not source_dir.is_dir():
+            raise ToolInputError(f"source folder {source}/ does not exist in the working directory")
+        skipped = Skipped()
+        emls = [
+            (relative, path) for relative, path in ws.walk_files(source, skipped) if relative.lower().endswith(".eml")
+        ]
+        emls.sort(key=lambda item: (item[0].rsplit("/", 1)[-1], item[0]))
+        documents = []
+        with idx.open_writable(ws, create=True) as conn:
+            for relative, path in emls:
+                parsed = parse_message(path.read_bytes())
+                for position, attachment in enumerate(parsed.attachments, start=1):
+                    digest = _sha256(attachment.data)
+                    doc_id = document_id(digest, relative, position)
+                    row = idx.document_row(conn, doc_id)
+                    if row is None:
+                        stored = f"{target}/{doc_id}/{safe_filename(attachment.filename)}"
+                        self._write_new(stored, attachment.data)  # the whole path is checked, not only target
+                        conn.execute(
+                            "INSERT INTO documents (doc_id, month, sha256, source_eml, attachment_position, "
+                            "attachment_name, media_type, path) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                doc_id,
+                                month,
+                                digest,
+                                relative,
+                                position,
+                                attachment.filename[:_MAX_TEXT],
+                                media_type(attachment.data),
+                                stored,
+                            ),
+                        )
+                        row = idx.document_row(conn, doc_id)
+                        status = "saved"
+                    else:
+                        status = "already_collected"
+                    assert row is not None
+                    documents.append(_document_json(row) | {"collect_status": status})
+        return {"month": month, "source_folder": source, "documents": documents, "skipped": skipped.entries}
+
+    def read_document(self, doc_id: str) -> dict[str, Any]:
+        """The content of one document (base64) with its media type, checked against its SHA-256."""
+        ws = self.workspace
+        doc_id = _check_doc_id(doc_id)
+        with idx.open_read_only(ws) as conn:
+            row = self._row(conn, doc_id)
+        resolved = ws.contained(str(row["path"]))
+        if resolved is None or not resolved.is_file():
+            raise ToolInputError(f"document {doc_id} is missing at {row['path']}")
+        data = resolved.read_bytes()
+        if _sha256(data) != row["sha256"]:
+            raise ToolInputError(f"document {doc_id} at {row['path']} changed since it was collected")
+        return _document_json(row) | {"data_base64": base64.b64encode(data).decode("ascii")}
+
+    def move_document_by_id(self, doc_id: str, target: str) -> dict[str, Any]:
+        """Move a document to ``target`` and update its indexed path; a repeated call finishes a partial move."""
+        ws = self.workspace
+        doc_id = _check_doc_id(doc_id)
+        target = self._output_path(target, "target")
+        with idx.open_writable(ws, create=False) as conn:
+            row = self._row(conn, doc_id)
+            digest, source = str(row["sha256"]), str(row["path"])
+            if source == target:
+                if ws.hash_location(target) != digest:
+                    raise ToolInputError(f"document {doc_id} is missing at {target} or its content changed")
+                return {"doc_id": doc_id, "old_path": source, "new_path": target, "status": "unchanged"}
+            source_path, target_path = ws.root / source, ws.root / target
+            if self._in_input_folder(source):
+                raise ToolInputError(f"document {doc_id} at {source} is inside a month input folder; not moved")
+            source_ok = not source_path.is_symlink() and ws.hash_location(source) == digest
+            if os.path.lexists(target_path):
+                if target_path.is_symlink() or ws.hash_location(target) != digest:
+                    raise ToolInputError(f"target {target} already exists with other content; nothing was changed")
+                if os.path.realpath(source_path) == os.path.realpath(target_path):
+                    status = "unchanged"  # a folder link makes both names one directory entry: unlinking loses it
+                else:
+                    if source_ok:  # a crash between link and unlink: the move only needs its last step
+                        os.unlink(source_path)
+                    status = "completed"
+            else:
+                if not source_ok:
+                    raise ToolInputError(f"document {doc_id} is missing at {source} or its content changed")
+                self._destination(target)
+                if self._publish(source_path, target_path, keep_source=False):  # linked: remove the source
+                    os.unlink(source_path)
+                status = "moved"
+            idx.set_document_path(conn, doc_id, target)
+        return {"doc_id": doc_id, "old_path": source, "new_path": target, "status": status}
+
+    def copy_document_by_id(self, doc_id: str, target: str) -> dict[str, Any]:
+        """Copy a document to ``target`` (a new file); an existing target is accepted only with the same content."""
+        ws = self.workspace
+        doc_id = _check_doc_id(doc_id)
+        target = self._output_path(target, "target")
+        with idx.open_read_only(ws) as conn:
+            row = self._row(conn, doc_id)
+        digest, source = str(row["sha256"]), str(row["path"])
+        target_path = ws.root / target
+        if os.path.lexists(target_path):
+            if target_path.is_symlink() or ws.hash_location(target) != digest:
+                raise ToolInputError(f"target {target} already exists with other content; nothing was changed")
+            return {"doc_id": doc_id, "path": target, "sha256": digest, "status": "exists"}
+        source_path = ws.contained(source)
+        if source_path is None or ws.hash_location(source) != digest:
+            raise ToolInputError(f"document {doc_id} is missing at {source} or its content changed")
+        self._destination(target)
+        self._publish(source_path, target_path, keep_source=True)
+        if ws.hash_location(target) != digest:
+            raise ToolInputError(f"the copy of {doc_id} at {target} does not match the document")
+        return {"doc_id": doc_id, "path": target, "sha256": digest, "status": "copied"}
+
+    def record_document_entry(
+        self,
+        doc_id: str,
+        path: str,
+        status: str,
+        counted: bool,
+        classification: dict[str, Any] | None = None,
+        decision_source: str | None = None,
+        duplicate_of: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a document's current path, status, counted flag and classification; repeating it is harmless."""
+        ws = self.workspace
+        doc_id = _check_doc_id(doc_id)
+        path = ws.user_path(path, "path")
+        if status not in DOCUMENT_STATUSES:
+            raise ToolInputError(f"status must be one of {', '.join(sorted(DOCUMENT_STATUSES))}")
+        if not isinstance(counted, bool):
+            raise ToolInputError("counted must be true or false")
+        if decision_source not in (None, "model", "human"):
+            raise ToolInputError("decision_source must be 'model', 'human' or null")
+        if duplicate_of is not None:
+            duplicate_of = _check_doc_id(duplicate_of)
+        values = _classification(classification)
+        with idx.open_writable(ws, create=False) as conn:
+            row = self._row(conn, doc_id)
+            if row["path"] != path:
+                raise ToolInputError(f"document {doc_id} is indexed at {row['path']}, not at {path}; move it first")
+            if ws.hash_location(path) != row["sha256"]:
+                raise ToolInputError(f"document {doc_id} is missing at {path} or its content changed")
+            if duplicate_of is not None and idx.document_row(conn, duplicate_of) is None:
+                raise ToolInputError(f"duplicate_of {duplicate_of} is not a known document id")
+            conn.execute(
+                "UPDATE documents SET status = ?, counted = ?, decision_source = ?, duplicate_of = ? WHERE doc_id = ?",
+                (status, int(counted), decision_source, duplicate_of, doc_id),
+            )
+            if values is not None:
+                conn.execute(
+                    "UPDATE documents SET classified = 1, "
+                    + ", ".join(f"{name} = :{name}" for name in CLASSIFICATION_FIELDS)
+                    + " WHERE doc_id = :doc_id",
+                    values | {"doc_id": doc_id},
+                )
+            row = self._row(conn, doc_id)
+        return _document_json(row)
+
+    def write_new_file(self, path: str, content: str) -> dict[str, Any]:
+        """Write a new UTF-8 text file; an existing file is accepted only when its content is identical."""
+        target = self._output_path(path, "path")
+        if not isinstance(content, str):
+            raise ToolInputError("content must be a string")
+        data = content.encode("utf-8")
+        status = self._write_new(target, data)
+        return {"path": target, "sha256": _sha256(data), "size": len(data), "status": status}
+
+    def rename_folder(self, source: str, target: str) -> dict[str, Any]:
+        """Rename a folder in one step; the target must not exist (nothing is ever replaced)."""
+        ws = self.workspace
+        source = self._output_path(source, "source")
+        target = self._output_path(target, "target")
+        source_path, target_path = ws.root / source, ws.root / target
+        if source_path.is_symlink() or not source_path.is_dir():
+            raise ToolInputError(f"source {source} is not a folder")
+        if os.path.lexists(target_path):
+            raise ToolInputError(f"target {target} already exists; nothing was changed")
+        if self._holds_input_folder(source):
+            raise ToolInputError(f"source {source} contains a month input folder, which is never moved")
+        self._destination(target)
+        os.rename(source_path, target_path)
+        return {"old_path": source, "new_path": target}
+
+    def list_folder(self, path: str, hashes: bool = True) -> dict[str, Any]:
+        """Files and folders directly in ``path``, files with size and SHA-256; a missing folder lists nothing.
+
+        With ``hashes=False`` no file is opened: files are listed with their size only (metadata, for discovery).
+        """
+        ws = self.workspace
+        folder = ws.user_path(path, "path")
+        resolved = ws.contained(folder)
+        if resolved is None:
+            raise ToolInputError(f"folder {folder} resolves outside the working directory")
+        if not resolved.exists():
+            return {"path": folder, "exists": False, "entries": []}
+        if not resolved.is_dir():
+            raise ToolInputError(f"{folder} is not a folder")
+        entries = []
+        for entry in sorted(os.scandir(resolved), key=lambda e: e.name):
+            relative = entry.name if folder == "." else f"{folder}/{entry.name}"
+            if entry.is_symlink():  # listed, never followed: a caller comparing contents sees it as unverifiable
+                entries.append({"name": entry.name, "type": "link"})
+            elif ws.contained(relative) is None:  # the internal index folder
+                continue
+            elif entry.is_dir(follow_symlinks=False):
+                entries.append({"name": entry.name, "type": "folder"})
+            elif entry.is_file(follow_symlinks=False):
+                file_entry = {"name": entry.name, "type": "file", "size": entry.stat(follow_symlinks=False).st_size}
+                if hashes:
+                    file_entry["sha256"] = sha256_file(Path(entry.path))
+                entries.append(file_entry)
+            else:
+                entries.append({"name": entry.name, "type": "other"})
+        return {"path": folder, "exists": True, "entries": entries}
+
+    def expected_suppliers(self, month: str) -> dict[str, Any]:
+        """The expected suppliers of a month (id and name) from its expected-suppliers config."""
+        month = check_month(month)
+        return {"month": month, "suppliers": self._expected_supplier_entries(month)}
+
+    def _row(self, conn: sqlite3.Connection, doc_id: str) -> dict[str, Any]:
+        row = idx.document_row(conn, doc_id)
+        if row is None:
+            raise ToolInputError(f"{doc_id} is not a known document id; collect the month first")
+        return row
+
+    def _output_path(self, value: object, what: str) -> str:
+        """A path argument of a writing document tool: checked like any path and never inside a month input folder."""
+        relative = self.workspace.user_path(value, what)
+        if self._in_input_folder(relative):
+            raise ToolInputError(f"{what} {relative} is inside a month input folder, which is never changed")
+        if relative == ".":
+            raise ToolInputError(f"{what} must not be the working directory itself")
+        return relative
+
+    def _in_input_folder(self, relative: str) -> bool:
+        """Whether a path is in a month input folder, by name or once links are resolved (an alias of one)."""
+        ws = self.workspace
+        if _INPUT_FOLDER_RE.fullmatch(relative.split("/", 1)[0]):
+            return True
+        resolved = (ws.root / relative).resolve()
+        if resolved != ws.root and _INPUT_FOLDER_RE.fullmatch(resolved.relative_to(ws.root).parts[0]):
+            return True
+        inputs = [(ws.root / e.name).resolve() for e in os.scandir(ws.root) if _INPUT_FOLDER_RE.fullmatch(e.name)]
+        return any(resolved.is_relative_to(folder) for folder in inputs)
+
+    def _holds_input_folder(self, relative: str) -> bool:
+        """Whether a folder contains a month input folder once links are resolved (renaming it would move inputs)."""
+        ws = self.workspace
+        folder = (ws.root / relative).resolve()
+        inputs = [(ws.root / e.name).resolve() for e in os.scandir(ws.root) if _INPUT_FOLDER_RE.fullmatch(e.name)]
+        return any(path.is_relative_to(folder) for path in inputs)
+
+    def _write_new(self, target: str, data: bytes) -> str:
+        """Create ``target`` with ``data`` in one step (temporary file, then hard link); never onto other content."""
+        ws = self.workspace
+        target_path = ws.root / target
+        if os.path.lexists(target_path):
+            if target_path.is_symlink() or ws.hash_location(target) != _sha256(data):
+                raise ToolInputError(f"{target} already exists with other content; nothing was changed")
+            return "exists"
+        self._destination(target)
+        temporary = self._temporary_file()
+        try:
+            with temporary.open("xb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            self._publish(temporary, target_path, keep_source=False)
+        finally:
+            _discard(temporary)
+        return "written"
+
+    def _destination(self, target: str) -> None:
+        """Check the complete destination ``target``, create its missing folders and check it again.
+
+        Built paths (``<target>/<doc id>/<name>``) are checked here too, not only the folder argument: a folder
+        on the way that is a link into a month input folder is refused before anything is created and after the
+        folders exist, so nothing is ever written into the inputs.
+        """
+        self._check_destination(target)
+        self._make_target_parents(target)
+        self._check_destination(target)
+
+    def _check_destination(self, target: str) -> None:
+        ws = self.workspace
+        if self._in_input_folder(target):
+            raise ToolInputError(f"{target} is inside a month input folder, which is never changed")
+        parent = (ws.root / target).parent.resolve()
+        if not ws.is_contained(parent) or ws.is_internal(parent):
+            raise ToolInputError(f"the folder of {target} resolves outside the working directory")
+
+    def _publish(self, source: Path, target: Path, *, keep_source: bool) -> bool:
+        """Make ``target`` a new, complete file with the content of ``source`` in one step; never onto a file.
+
+        A hard link is atomic and never replaces anything; it returns ``True`` and leaves ``source`` in place.
+        Without hard links (FAT, some network shares) only Windows has an atomic rename that never replaces a
+        file: ``source`` is renamed (``keep_source=False``) or first copied to a complete temporary file. Elsewhere
+        the call is refused before the target exists, so a killed process never leaves a partial file there.
+        """
+        try:
+            os.link(source, target, follow_symlinks=False)
+            return True
+        except FileExistsError:
+            raise ToolInputError(f"{target.name} appeared while it was being written; nothing was changed") from None
+        except OSError as exc:
+            if not RENAME_NEVER_REPLACES:
+                raise ToolInputError(
+                    f"cannot create {target.name}: the filesystem of the working directory has no hard links "
+                    f"({exc.strerror or 'error'}); nothing was changed. Use a working directory on a filesystem "
+                    "with hard links (for example NTFS, ext4 or APFS)"
+                ) from None
+        if keep_source:
+            temporary = self._temporary_file()
+            try:
+                _copy_to_new_file(source, temporary)
+                _rename_new(temporary, target)
+            finally:
+                _discard(temporary)
+        else:
+            _rename_new(source, target)
+        return False
+
+    def _temporary_file(self) -> Path:
+        """A new name in the tool-owned ``.foliochain/tmp/`` (same filesystem as the workdir, so a hard link works).
+
+        Temporaries never sit next to their target: one left by a killed process stays in ``tmp/``, which no tool
+        lists or reads, so it can never block a later call (for example the exact-content check of a package).
+        """
+        ws = self.workspace
+        ws.check_index_paths()
+        folder = ws.index_dir / TEMPORARY_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.is_symlink() or folder.resolve() != ws.root / INDEX_DIR / TEMPORARY_DIR:
+            raise ToolInputError(f"{INDEX_DIR}/{TEMPORARY_DIR}/ must be a folder inside the index folder, not a link")
+        return folder / f"{os.getpid()}-{uuid.uuid4().hex}.partial"
+
 
 _ALLOWED_ACTIONS = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION})
 _RECURSIVE = getattr(sqlite3, "SQLITE_RECURSIVE", 33)
@@ -528,6 +988,67 @@ def _json_value(value: object) -> object:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def document_id(sha256: str, source_eml: str, position: int) -> str:
+    """The stable id of one attachment: SHA-256 of its content, its ``.eml`` (relative path) and its position."""
+    return hashlib.sha256(f"{sha256}\n{source_eml}\n{position}".encode()).hexdigest()[:16]
+
+
+def media_type(data: bytes) -> str | None:
+    """The media type from the first bytes (PDF, JPEG, PNG); ``None`` for anything else."""
+    if data.startswith(b"%PDF-"):
+        return "application/pdf"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    return None
+
+
+def _check_doc_id(value: object) -> str:
+    if not isinstance(value, str) or not _DOC_ID_RE.fullmatch(value):
+        raise ToolInputError("doc_id must be a document id (16 lowercase hex characters)")
+    return value
+
+
+def _document_json(row: dict[str, Any]) -> dict[str, Any]:
+    data = dict(row)
+    data["counted"] = bool(data["counted"])
+    data["classified"] = bool(data["classified"])
+    return data
+
+
+def _classification(value: object) -> dict[str, str | None] | None:
+    """Check a classification for the index: required text, date and total, optional net, rate and VAT."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != set(CLASSIFICATION_FIELDS):
+        raise ToolInputError(f"classification must be an object with exactly {', '.join(CLASSIFICATION_FIELDS)}")
+    rate = value["vat_rate"]
+    if rate is not None and (not isinstance(rate, str) or not _RATE_RE.fullmatch(rate)):
+        raise ToolInputError("vat_rate must be a decimal fraction string, e.g. '0.23', or null")
+    return {
+        "document_type": _text(value["document_type"], "document_type"),
+        "supplier": _text(value["supplier"], "supplier"),
+        "document_number": _text(value["document_number"], "document_number"),
+        "issue_date": _iso_date(value["issue_date"], "issue_date"),
+        "net": None if value["net"] is None else _amount(value["net"], "net"),
+        "vat_rate": rate,
+        "vat": None if value["vat"] is None else _amount(value["vat"], "vat"),
+        "total": _amount(value["total"], "total"),
+        "currency": _text(value["currency"], "currency"),
+    }
+
+
+def _rename_new(source: Path, target: Path) -> None:
+    """Rename a complete file onto a new name; only used where a rename never replaces a file (Windows)."""
+    if os.path.lexists(target):
+        raise ToolInputError(f"{target.name} appeared while it was being written; nothing was changed")
+    try:
+        os.rename(source, target)
+    except FileExistsError:
+        raise ToolInputError(f"{target.name} appeared while it was being written; nothing was changed") from None
 
 
 def _move_no_clobber(source: Path, target: Path) -> None:
@@ -549,13 +1070,15 @@ def _move_no_clobber(source: Path, target: Path) -> None:
 
 
 def _copy_to_new_file(source: Path, target: Path) -> None:
-    """Copy ``source`` into a new file ``target``; a partial copy is removed when the copy fails."""
+    """Copy ``source`` into a new file ``target`` (flushed to disk); a partial copy is removed when the copy fails."""
     with source.open("rb") as src:
         dst = target.open("xb")  # FileExistsError before anything is created
         try:
             with dst:
                 while chunk := src.read(1 << 20):
                     dst.write(chunk)
+                dst.flush()
+                os.fsync(dst.fileno())
         except BaseException:
             _discard(target)
             raise

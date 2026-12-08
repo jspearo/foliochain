@@ -11,12 +11,14 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import StdioConnection
+from langchain_mcp_adapters.tools import load_mcp_tools
 
 from foliochain.task3.server import SERVER_NAME
 from foliochain.task3.tools import MUTATING_TOOLS, READ_ONLY_TOOLS
@@ -106,6 +108,17 @@ async def load_folio_server_tools(working_dir: str | os.PathLike[str]) -> list[B
     return await client.get_tools(server_name=SERVER_NAME)
 
 
+@asynccontextmanager
+async def folio_tools_session(working_dir: str | os.PathLike[str]) -> AsyncIterator[list[BaseTool]]:
+    """All ``folio-tools`` tools over one stdio session that stays open for the whole block (one server process).
+
+    The monthly graph (#9) uses this: a refused call raises ``ToolException`` instead of returning an error text.
+    """
+    client = MultiServerMCPClient({SERVER_NAME: folio_tools_connection(working_dir)})
+    async with client.session(SERVER_NAME) as session:
+        yield await load_mcp_tools(session, server_name=SERVER_NAME, handle_tool_errors=False)
+
+
 async def load_tools(
     working_dir: str | os.PathLike[str],
     *,
@@ -114,7 +127,7 @@ async def load_tools(
 ) -> list[BaseTool]:
     """LangChain tools of ``folio-tools`` and the read-only filesystem tools, all confined to ``working_dir``.
 
-    ``read_only=True`` returns only query, completeness, VAT and the filesystem read-only tools. Raises
+    ``read_only=True`` returns only the read-only ``folio-tools`` and the filesystem read-only tools. Raises
     :class:`MissingCommandError` when ``npx`` is not on ``PATH``.
     """
     client = MultiServerMCPClient(
