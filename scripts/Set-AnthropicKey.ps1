@@ -15,6 +15,7 @@ Name of the Bitwarden item. Default: foliochain/ANTHROPIC_API_KEY.
 pwsh scripts/Set-AnthropicKey.ps1
 #>
 param(
+    [ValidateNotNullOrEmpty()]
     [string]$ItemName = 'foliochain/ANTHROPIC_API_KEY'
 )
 
@@ -27,6 +28,7 @@ function Read-HiddenKey {
     [System.Net.NetworkCredential]::new('', $secure).Password
 }
 
+$finished = $false
 try {
     $bw = Initialize-Bitwarden
 
@@ -72,13 +74,18 @@ try {
     }
 
     Write-Host "Bitwarden item '$ItemName' $action; the key was read back and matches."
+    $finished = $true
     exit 0
 }
 catch {
-    if (Test-FoliochainStop $_) {
-        Write-Error -Message 'foliochain: stopped; the key may not have been stored.' -ErrorAction Continue
-        exit 130
-    }
+    $finished = $true
     Write-FoliochainError $_
     exit 1
+}
+finally {
+    # A stop (Ctrl+C) skips catch; without this, pwsh -File would exit 0.
+    if (-not $finished) {
+        [Console]::Error.WriteLine('foliochain: stopped; the key may not have been stored.')
+        exit 130
+    }
 }

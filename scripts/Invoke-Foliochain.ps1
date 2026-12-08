@@ -30,7 +30,7 @@ if ($commandLine.Count -ge 2 -and $commandLine[0] -eq '-ItemName') {
     $itemName = [string]$commandLine[1]
     $commandLine = @($commandLine | Select-Object -Skip 2)
 }
-if ($commandLine.Count -eq 0) {
+if ($commandLine.Count -eq 0 -or [string]::IsNullOrWhiteSpace($itemName) -or [string]::IsNullOrEmpty([string]$commandLine[0])) {
     Write-Error -Message @'
 foliochain: no command given.
 Usage: scripts/Invoke-Foliochain.ps1 [-ItemName <name>] <command> [args...]
@@ -40,7 +40,7 @@ Example: scripts/Invoke-Foliochain.ps1 uv run python -m foliochain.task1
 }
 
 function Start-WithKey {
-    param([Parameter(Mandatory)][string[]]$CommandLine, [Parameter(Mandatory)][string]$Key)
+    param([Parameter(Mandatory)][AllowEmptyString()][string[]]$CommandLine, [Parameter(Mandatory)][string]$Key)
     $command = Get-Command -Name $CommandLine[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $command) { throw (New-FoliochainError "command '$($CommandLine[0])' was not found; nothing was started.") }
 
@@ -67,6 +67,7 @@ function Start-WithKey {
     }
 }
 
+$finished = $false
 try {
     $bw = Initialize-Bitwarden
     $item = Find-KeyItem -Bw $bw -ItemName $itemName
@@ -78,16 +79,20 @@ try {
     if (-not $key) {
         throw (New-FoliochainError "Bitwarden item '$itemName' has an empty password. Store the key again: scripts/Set-AnthropicKey.ps1")
     }
-    $bw = $null
-    $item = $null
 
-    exit (Start-WithKey -CommandLine $commandLine -Key $key)
+    $exitCode = Start-WithKey -CommandLine $commandLine -Key $key
+    $finished = $true
+    exit $exitCode
 }
 catch {
-    if (Test-FoliochainStop $_) {
-        Write-Error -Message 'foliochain: stopped.' -ErrorAction Continue
-        exit 130
-    }
+    $finished = $true
     Write-FoliochainError $_
     exit 1
+}
+finally {
+    # A stop (Ctrl+C) skips catch; without this, pwsh -File would exit 0.
+    if (-not $finished) {
+        [Console]::Error.WriteLine('foliochain: stopped.')
+        exit 130
+    }
 }

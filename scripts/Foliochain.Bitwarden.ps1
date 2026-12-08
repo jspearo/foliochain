@@ -30,12 +30,6 @@ function Write-FoliochainError {
     Write-Error -Message "foliochain: $text" -ErrorAction Continue
 }
 
-function Test-FoliochainStop {
-    param([Parameter(Mandatory)][System.Management.Automation.ErrorRecord]$ErrorRecord)
-    $ErrorRecord.Exception -is [System.Management.Automation.PipelineStoppedException] -or
-    $ErrorRecord.Exception -is [System.OperationCanceledException]
-}
-
 function Start-FoliochainProcess {
     # The one place that starts processes (bw and the launched command); tests replace it.
     param([Parameter(Mandatory)][System.Diagnostics.ProcessStartInfo]$StartInfo)
