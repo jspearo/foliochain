@@ -1,0 +1,94 @@
+# Recurring suppliers that send an invoice every month (fictional, for the demo month).
+# Rates and amounts are quoted strings, so they are never read as floats.
+# The generator copies this file byte for byte into the month as expected-monthly.yaml.
+suppliers:
+  - id: telco
+    name: Hovorko Mobil s.r.o.
+    category: telco
+    vat_rate: "0.23"
+    email: faktury@hovorko.example
+    address: Signalova 7, 821 04 Bratislava
+    invoice_prefix: HM
+    net_min: "24.90"
+    net_max: "48.90"
+  - id: energy
+    name: Prudova Energia a.s.
+    category: energy
+    vat_rate: "0.19"
+    email: fakturacia@prudova-energia.example
+    address: Turbinova 22, 917 01 Trnava
+    invoice_prefix: PE
+    net_min: "85.00"
+    net_max: "160.00"
+  - id: rent
+    name: Kancelarie Pod Lipou s.r.o.
+    category: rent
+    vat_rate: "0.23"
+    email: najom@podlipou.example
+    address: Pod Lipou 3, 811 02 Bratislava
+    invoice_prefix: NJ
+    net_min: "650.00"
+    net_max: "650.00"
+  - id: internet
+    name: Optovlakno Plus s.r.o.
+    category: internet
+    vat_rate: "0.23"
+    email: billing@optovlakno-plus.example
+    address: Kablova 15, 040 01 Kosice
+    invoice_prefix: OP
+    net_min: "19.90"
+    net_max: "29.90"
+  - id: accounting-software
+    name: Uctovnik Cloud s.r.o.
+    category: accounting software
+    vat_rate: "0.23"
+    email: predplatne@uctovnik-cloud.example
+    address: Softverova 1, 010 01 Zilina
+    invoice_prefix: UC
+    net_min: "14.00"
+    net_max: "14.00"
+  - id: insurance
+    name: Pokojna Poistovna a.s.
+    category: insurance
+    vat_rate: "0.23"
+    email: poistne@pokojna-poistovna.example
+    address: Istotna 9, 974 01 Banska Bystrica
+    invoice_prefix: PP
+    net_min: "42.00"
+    net_max: "42.00"
+  - id: fuel
+    name: Benzinka U Mosta s.r.o.
+    category: fuel
+    vat_rate: "0.23"
+    email: pokladna@benzinka-umosta.example
+    address: Mostova 2, 949 01 Nitra
+    invoice_prefix: BM
+    net_min: "45.00"
+    net_max: "120.00"
+  - id: office-coffee
+    name: Kavovy Automat s.r.o.
+    category: office refreshments
+    vat_rate: "0.19"
+    email: objednavky@kavovy-automat.example
+    address: Zrnkova 11, 080 01 Presov
+    invoice_prefix: KA
+    net_min: "18.00"
+    net_max: "36.00"
+  - id: trade-journal
+    name: Danovy Spravodaj s.r.o.
+    category: subscriptions
+    vat_rate: "0.05"
+    email: predplatne@danovy-spravodaj.example
+    address: Paragrafova 4, 811 06 Bratislava
+    invoice_prefix: DS
+    net_min: "9.50"
+    net_max: "9.50"
+  - id: cleaning
+    name: Lesk a Poriadok s.r.o.
+    category: cleaning
+    vat_rate: "0.23"
+    email: faktury@leskaporiadok.example
+    address: Metlova 8, 831 01 Bratislava
+    invoice_prefix: LP
+    net_min: "60.00"
+    net_max: "90.00"

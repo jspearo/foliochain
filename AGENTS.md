@@ -21,6 +21,9 @@ uv run ruff format --check .
 uv run python -m pytest -q       # tests never call the Claude API or the network (fake client/model)
 ```
 
+pytest also runs the Pester 5 suite in `tests/powershell` through `pwsh` (skipped locally without pwsh or Pester 5,
+a failure when `CI=true`); run it alone with `pwsh -NoProfile -Command "Invoke-Pester -Path tests/powershell"`.
+
 Task 2 (LangFlow) adds a flow load check; the issue that introduces it adds the command here and to CI.
 
 CI (`.github/workflows/ci.yml`) runs the same; a PR without green CI is not merged.
