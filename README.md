@@ -80,7 +80,7 @@ Anything else ends with a `foliochain:` error message and a non-zero exit code.
 All tasks work on one **fictional** accounting month: invoices (PDF and photographed-receipt JPG), the `.eml`
 e-mails that carry them, the expected monthly suppliers and a `manifest.json` with the ground truth, including
 planted exceptions (a missing supplier, a duplicate invoice, a wrong VAT amount and an unexpected supplier). The same
-month and seed always give byte-identical files. Every name, address, identifier and amount is made up: IČO, DIČ and
+month and seed always give byte-identical files. Every name, address, identifier and amount is made up: ICO, DIC and
 IBAN deliberately fail their checksums, and all e-mail addresses and URLs use the reserved `.example` domain.
 
 Tasks generate the month themselves through the Python API, so nobody has to run anything first:
