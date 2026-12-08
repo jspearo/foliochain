@@ -75,6 +75,7 @@ def _json_result(name: str, content: object) -> dict[str, Any]:
 async def mcp_toolbox(workdir: str | os.PathLike[str]) -> AsyncIterator[ToolBox]:
     """The real toolbox: one ``folio-tools`` subprocess for the whole run, confined to ``workdir``."""
     from foliochain.task3.loader import folio_tools_session  # not at import time: the server imports this package
+
     async with folio_tools_session(workdir) as tools:
         yield McpToolBox(tools)
 

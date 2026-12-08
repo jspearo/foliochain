@@ -690,3 +690,17 @@ def test_latest_report_skips_incomplete_revisions(tmp_path):
     write(folder / "report-004.json", "{}\n")
     assert latest_report(folder).number == 1
     assert latest_report(tmp_path / "missing") is None
+
+
+# Safety
+
+
+def test_no_code_path_sends_mail_or_reads_the_manifest():
+    package = Path(g.__file__).parent
+    sources = {path.name: path.read_text() for path in package.rglob("*.py")}
+    for name, text in sources.items():
+        for forbidden in ("smtplib", "send_message", "sendmail", "imaplib", "aiosmtplib"):
+            assert forbidden not in text, (name, forbidden)
+        if name != "prepare.py":
+            assert "manifest" not in text.lower(), name
+    assert "bind_tools" not in "".join(sources.values())
