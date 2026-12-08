@@ -61,7 +61,7 @@ DESCRIPTIONS = {
         "the last list): supplier_id, document_type, optional invoice_number, issue_date (YYYY-MM-DD), net, vat "
         "and gross (decimal strings, at most two decimals), currency and an optional month override (YYYY-MM). "
         "Recording again replaces the classification of that document identity; e-mail origins are not touched. "
-        f"Mutating, index only: updates the index and no other file. {_NEEDS_INDEX}"
+        f"Mutating. Writes: updates the index only, no other file. {_NEEDS_INDEX}"
     ),
     t.COMPLETENESS: (
         "Completeness check of one month (YYYY-MM) against the expected-suppliers config "
