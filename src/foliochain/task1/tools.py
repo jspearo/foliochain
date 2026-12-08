@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
 from foliochain.demo import Manifest
@@ -68,16 +68,21 @@ def calculate_vat(amount: Any, rate: Any, direction: Any) -> dict[str, str]:
         raise ToolInputError(f"rate must be one of the integers {', '.join(map(str, VAT_RATES))}")
     if direction not in DIRECTIONS:
         raise ToolInputError(f"direction must be one of {', '.join(DIRECTIONS)}")
-    value = Decimal(amount)
-    if direction == NET_TO_GROSS:
-        net = value
-        vat = _round(net * rate / 100)
-        gross = net + vat
-    else:
-        gross = value
-        vat = _round(gross * rate / (100 + rate))
-        net = gross - vat
-    return {"net": _money(net), "rate": str(rate), "vat": _money(vat), "gross": _money(gross)}
+    # The amount has any length, so the default 28-digit context could round it or fail to quantize it. With
+    # ten digits more than the amount's length, net x rate, the division by 100 and the sums are exact, and
+    # gross x rate / (100 + rate) keeps eight digits below the cent; 105, 119 and 123 are odd, so that quotient
+    # is never exactly half a cent and those digits decide the half-up rounding correctly.
+    with localcontext(prec=len(amount) + 10, Emax=MAX_EMAX, Emin=MIN_EMIN):
+        value = Decimal(amount)
+        if direction == NET_TO_GROSS:
+            net = value
+            vat = _round(net * rate / 100)
+            gross = net + vat
+        else:
+            gross = value
+            vat = _round(gross * rate / (100 + rate))
+            net = gross - vat
+        return {"net": _money(net), "rate": str(rate), "vat": _money(vat), "gross": _money(gross)}
 
 
 # invoice_totals

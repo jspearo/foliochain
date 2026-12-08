@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -78,6 +79,46 @@ def test_net_plus_vat_equals_gross(rate, direction):
         net, tax, gross = (Decimal(v) for v in vat(amount, rate, direction))
         assert net + tax == gross
         assert (net if direction == "net_to_gross" else gross) == Decimal(amount)
+
+
+@pytest.mark.parametrize(
+    ("amount", "rate", "direction", "expected"),
+    [
+        # 28 digits, the default decimal precision: quantizing to cents used to raise InvalidOperation
+        ("1000000000000000000000000000", 23, "net_to_gross",
+         ("1000000000000000000000000000.00", "230000000000000000000000000.00", "1230000000000000000000000000.00")),
+        ("1230000000000000000000000000", 23, "gross_to_net",
+         ("1000000000000000000000000000.00", "230000000000000000000000000.00", "1230000000000000000000000000.00")),
+        # 0.10 x 5 % = 0.005 below 30 significant digits rounds up
+        ("1000000000000000000000000000.10", 5, "net_to_gross",
+         ("1000000000000000000000000000.10", "50000000000000000000000000.01", "1050000000000000000000000000.11")),
+        # 10^30 x 19 / 119 = 159663865546218487394957983193.2773...
+        ("1000000000000000000000000000000", 19, "gross_to_net",
+         ("840336134453781512605042016806.72", "159663865546218487394957983193.28",
+          "1000000000000000000000000000000.00")),
+        ("-1000000000000000000000000000000", 19, "gross_to_net",
+         ("-840336134453781512605042016806.72", "-159663865546218487394957983193.28",
+          "-1000000000000000000000000000000.00")),
+    ],
+)  # fmt: skip
+def test_calculate_vat_large_amounts(amount, rate, direction, expected):
+    assert vat(amount, rate, direction) == expected
+
+
+@pytest.mark.parametrize("rate", VAT_RATES)
+@pytest.mark.parametrize("direction", ["net_to_gross", "gross_to_net"])
+@pytest.mark.parametrize("digits", [27, 28, 29, 60, 400])
+def test_large_amounts_match_exact_rational_rounding(rate, direction, digits):
+    for amount in ["9" * digits + ".99", "1" + "0" * (digits - 1) + ".05", "-" + "7" * digits + ".5", "4" * digits]:
+        cents = Fraction(amount) * 100
+        base = 100 if direction == "net_to_gross" else 100 + rate
+        exact = cents * rate / base
+        expected_vat = Fraction(int(abs(exact) + Fraction(1, 2)) * (1 if exact >= 0 else -1), 100)
+        # Fraction, because Decimal arithmetic in the test would round to the default 28 digits
+        net, tax, gross = (Fraction(v) for v in vat(amount, rate, direction))
+        assert tax == expected_vat
+        assert net + tax == gross
+        assert (net if direction == "net_to_gross" else gross) == Fraction(amount)
 
 
 def test_rates_are_the_slovak_rates_since_2025():
