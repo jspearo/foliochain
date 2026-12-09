@@ -19,7 +19,8 @@ LITERAL_ASSIGNMENTS = (
 
 
 def checked_files() -> list[Path]:
-    return sorted(p for p in TASK2.rglob("*") if p.is_file()) + [ROOT / ".env.example"]
+    files = (p for p in TASK2.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    return sorted(files) + [ROOT / ".env.example"]
 
 
 def problems(text: str) -> list[str]:
@@ -88,7 +89,8 @@ def test_compose_pins_images_binds_localhost_and_passes_no_secret():
         volumes = [v.split(":")[0] for v in service["volumes"]]
         assert f"{name}-data" in volumes
     assert compose["services"]["postgres"]["environment"]["POSTGRES_PASSWORD_FILE"] == "/proc/sys/kernel/random/uuid"
-    assert "postgres" not in str(compose["services"]["langflow"].get("environment", {})).lower()
+    # The owner/admin credentials stay with Postgres (tests/test_task2_langflow.py checks this in detail).
+    assert "foliochain_admin" not in str(compose["services"]["langflow"].get("environment", {})).lower()
 
 
 def test_pg_hba_requires_scram_for_every_tcp_login():

@@ -74,15 +74,7 @@ $finished = $false
 try {
     Assert-FoliochainItemName $itemName
     $bw = Initialize-Bitwarden
-    $item = Find-KeyItem -Bw $bw -ItemName $itemName
-    if (-not $item) {
-        throw (New-FoliochainError "Bitwarden item '$itemName' was not found. Store the key first: scripts/Set-AnthropicKey.ps1")
-    }
-    $key = Get-ItemPassword -Item $item -What 'bw list items'
-    $key = if ($key) { $key.Trim() }
-    if (-not $key) {
-        throw (New-FoliochainError "Bitwarden item '$itemName' has an empty password. Store the key again: scripts/Set-AnthropicKey.ps1")
-    }
+    $key = Get-AnthropicKey -Bw $bw -ItemName $itemName
 
     $exitCode = Start-WithKey -CommandLine $commandLine -Key $key
     $finished = $true

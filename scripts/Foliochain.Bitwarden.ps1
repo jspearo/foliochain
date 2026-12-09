@@ -13,6 +13,7 @@
 # - Error messages are fixed texts; they never include bw output or exception messages that could quote it.
 
 $script:DefaultItemName = 'foliochain/ANTHROPIC_API_KEY'
+$script:AnthropicKeyUrl = 'https://console.anthropic.com/settings/keys'
 $script:ItemNamePrefix = 'foliochain/'
 $script:BwLoginItemType = 1
 
@@ -187,7 +188,10 @@ function ConvertFrom-BwJson {
 
 function Initialize-Bitwarden {
     # Checks the prerequisites in order and unlocks the vault if needed. Returns @{ Path; Session } where Session
-    # is set only when this script unlocked the vault (a caller's BW_SESSION is inherited by bw anyway).
+    # is set only when this script unlocked the vault (a caller's BW_SESSION is inherited by bw anyway). -Command
+    # names the command to run again in the messages (default: this script).
+    param([string]$Command)
+    $again = if ($Command) { "run $Command again" } else { 'run this script again' }
     $bw = @{ Path = (Resolve-Bw); Session = $null }
 
     $status = Invoke-Bw -Bw $bw -Arguments @('status')
@@ -196,7 +200,7 @@ function Initialize-Bitwarden {
     $state = if ($parsed -is [System.Collections.IDictionary]) { $parsed['status'] }
     switch ($state) {
         'unlocked' { return $bw }
-        'unauthenticated' { throw (New-FoliochainError 'Bitwarden CLI is not logged in. Run bw login once, then run this script again.') }
+        'unauthenticated' { throw (New-FoliochainError "Bitwarden CLI is not logged in. Run bw login once, then $again.") }
         'locked' { }
         default { throw (New-FoliochainError 'bw status returned an unknown vault status.') }
     }
@@ -205,7 +209,8 @@ function Initialize-Bitwarden {
     $unlock = Invoke-Bw -Bw $bw -Arguments @('unlock', '--raw') -Interactive
     $session = if ($unlock.Output) { $unlock.Output.Trim() }
     if ($unlock.ExitCode -ne 0 -or -not $session) {
-        throw (New-FoliochainError 'Bitwarden unlock failed or was cancelled.')
+        $retry = if ($Command) { " Nothing was started; $again." } else { '' }
+        throw (New-FoliochainError "Bitwarden unlock failed or was cancelled.$retry")
     }
     $bw.Session = $session
     $bw
@@ -349,4 +354,23 @@ function Save-KeyItem {
         throw (New-FoliochainError "The key read back from Bitwarden item '$ItemName' does not match the input. Run this script again.")
     }
     @{ Id = $itemId; Action = $action }
+}
+
+function Get-AnthropicKey {
+    # The Claude API key (trimmed) from the password field of the Login item $ItemName, for a vault that
+    # Initialize-Bitwarden opened. A missing item or an empty password stops with a message that names the one
+    # command that fixes it. The key is returned only to the caller; it is never printed.
+    param([Parameter(Mandatory)][hashtable]$Bw, [string]$ItemName = $script:DefaultItemName)
+    Assert-FoliochainItemName $ItemName
+    $store = "pwsh scripts/Set-AnthropicKey.ps1 (get a key at $($script:AnthropicKeyUrl))"
+    $item = Find-KeyItem -Bw $Bw -ItemName $ItemName
+    if (-not $item) {
+        throw (New-FoliochainError "Bitwarden item '$ItemName' was not found. Store the key first: $store")
+    }
+    $key = Get-ItemPassword -Item $item -What 'bw list items'
+    $key = if ($key) { $key.Trim() }
+    if (-not $key) {
+        throw (New-FoliochainError "Bitwarden item '$ItemName' has an empty password. Store the key again: $store")
+    }
+    $key
 }

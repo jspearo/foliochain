@@ -29,13 +29,35 @@ services:
 
   langflow:
     image: langflowai/langflow:1.13.5
+    # The secrets (ANTHROPIC_API_KEY and the read-only password as PGPASSWORD) never come from this file: the wrapper
+    # waits for them on a FIFO in the tmpfs below, stack.ps1 up hands them over with docker compose exec stdin
+    # (entrypoint.sh handover), and the wrapper exports them into the LangFlow process only. stack.ps1 up
+    # recreates this container on every run, so rotated values take effect; the volume is kept.
+    entrypoint: ["sh", "/foliochain/langflow/entrypoint.sh"]
+    command: ["start"]
     environment:
-      # LangFlow keeps its own storage (SQLite, flows, settings) in its own volume, not in the demo database.
+      # LangFlow keeps its own storage (SQLite, flows, settings, global variables) in its own volume, not in the
+      # demo database; without SAVE_DB_IN_CONFIG_DIR the SQLite file would stay in the container and be lost when
+      # stack.ps1 up recreates it.
       LANGFLOW_CONFIG_DIR: /app/langflow
+      LANGFLOW_SAVE_DB_IN_CONFIG_DIR: "true"
       LANGFLOW_AUTO_LOGIN: "true"
       DO_NOT_TRACK: "true"
+      # The flow in task2/langflow/flow.json, loaded (upserted by its fixed id) on every start.
+      LANGFLOW_LOAD_FLOWS_PATH: /foliochain/langflow
+      # Only the API key becomes a stored (encrypted) Credential; it is updated from the environment on restart.
+      # FOLIOCHAIN_MODEL and TASK2_READONLY_DATABASE_URL are Generic variables that stack.ps1 up sets through the API.
+      LANGFLOW_STORE_ENVIRONMENT_VARIABLES: "true"
+      LANGFLOW_VARIABLES_TO_GET_FROM_ENVIRONMENT: ANTHROPIC_API_KEY
+      # A field resolves only from the stored global variables, never from the process environment.
+      LANGFLOW_FALLBACK_TO_ENV_VAR: "false"
+      # The SQL tool's SSRF guard blocks private addresses; the Postgres service is the one allowed host.
+      LANGFLOW_SSRF_ALLOWED_HOSTS: postgres
+    tmpfs:
+      - /run/foliochain:mode=1777
     volumes:
       - langflow-data:/app/langflow
+      - ./langflow:/foliochain/langflow:ro
     ports:
       - "127.0.0.1:${FOLIOCHAIN_LANGFLOW_PORT:-7860}:7860"
 

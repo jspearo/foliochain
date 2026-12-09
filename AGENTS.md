@@ -31,10 +31,13 @@ uv run python -m foliochain.task2.seed check     # committed task2/db/seed.sql e
 pwsh -NoProfile -Command "Invoke-Pester -Path tests/powershell/Stack.Tests.ps1"   # stack.ps1, fake bw + docker
 uv run python -m foliochain.task2.dbcheck        # throw-away Postgres checked against the manifest (Docker)
 FOLIOCHAIN_DOCKER_TESTS=1 uv run python -m pytest -q tests/test_task2_docker.py  # stack.ps1 up/stop/up/reset (Docker)
+uv run python -m foliochain.task2.loadcheck      # task2/langflow/flow.json loads in the pinned LangFlow image (Docker)
+uv run python -m foliochain.task2.smoke          # LangFlow startup smoke check, fictional values (Docker)
 ```
 
-The DB check and the integration test pull the pinned images and use their own Compose projects; they never touch
-the fixed-name `foliochain` stack. The LangFlow flow load check comes with #7, which adds its command here and to CI.
+The DB check, the integration test, the load check and the smoke check pull the pinned images and use their own
+Compose projects or throw-away containers; they never touch the fixed-name `foliochain` stack and never call the
+Claude API. The flow's secret scan and structure check run in the default pytest run.
 
 CI (`.github/workflows/ci.yml`) runs the same; a PR without green CI is not merged.
 
