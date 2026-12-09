@@ -552,6 +552,16 @@ def test_values_in_text_names_only_the_found_values():
     assert smoke.values_in_text('{"Env": ["LANGFLOW_AUTO_LOGIN=true"]}', NEW) == []
 
 
+def test_values_in_text_finds_a_value_left_from_the_previous_round():
+    # Both rounds use the same names; a merged mapping would keep only this round's values.
+    for name in NEW:
+        text = f'{{"Env": ["A={OLD[name]}"]}}'
+        assert smoke.values_in_text(text, NEW, OLD) == [f"{name} (previous round)"]
+        assert smoke.values_in_text(text, NEW) == []
+    both = f'{{"Env": ["A={OLD["PGPASSWORD"]}", "B={NEW["PGPASSWORD"]}"]}}'
+    assert smoke.values_in_text(both, NEW, OLD) == ["PGPASSWORD", "PGPASSWORD (previous round)"]
+
+
 def test_the_probe_source_carries_the_key_and_the_component_ids(flow):
     source = smoke.probe_source(KEY, flow)
     compile(source, "probe", "exec")

@@ -2,10 +2,10 @@
 
 Usage (through the generated ``docker`` wrapper): fake_docker.py <state.json> <docker arguments...>
 
-The state file holds the scenario (engine, containers, volumes, failures) and a log of every call: arguments,
-stdin and whether BW_SESSION was in the environment. Role passwords set with ALTER ROLE are kept as the SCRAM
-verifiers stack.ps1 sent; a login check succeeds only when the password on stdin matches its verifier, so the
-tests also check stack.ps1's SCRAM computation. The LangFlow container records the secrets its entrypoint wrapper
+The state file holds the scenario (engine, containers, volumes, failures) and a log of every call: arguments, stdin and
+which of BW_SESSION, ANTHROPIC_API_KEY and PGPASSWORD were in the environment. Role passwords set with ALTER ROLE are
+kept as the SCRAM verifiers stack.ps1 sent; a login check succeeds only when the password on stdin matches its verifier,
+so the tests also check stack.ps1's SCRAM computation. The LangFlow container records the secrets its entrypoint wrapper
 received over the hand-over, and the Generic variable step runs the real task2/langflow/set_variables.py against a
 mocked LangFlow API kept in the state (variables, loaded flows, API calls). Only fictional values are ever stored.
 """
@@ -33,7 +33,9 @@ def main() -> int:
     with open(state_path, encoding="utf-8") as f:
         state = json.load(f)
     stdin = sys.stdin.read()
-    state["calls"].append({"args": args, "stdin": stdin, "bw_session": "BW_SESSION" in os.environ})
+    secret_env = sorted(name for name in ("ANTHROPIC_API_KEY", "PGPASSWORD") if name in os.environ)
+    call = {"args": args, "stdin": stdin, "bw_session": "BW_SESSION" in os.environ, "secret_env": secret_env}
+    state["calls"].append(call)
     try:
         code, out = run(state, args, stdin)
     finally:

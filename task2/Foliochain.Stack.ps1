@@ -4,7 +4,8 @@
 # - Role passwords never go into a process argument, a file or the output. Postgres receives each one only as a
 #   SCRAM verifier (ALTER ROLE ... PASSWORD 'SCRAM-SHA-256$...') over docker exec stdin; the plaintext reaches the
 #   container only for a login check, over stdin into the memory of one short-lived process.
-# - docker never gets BW_SESSION: it is removed from the environment block of every docker process.
+# - docker never gets BW_SESSION, ANTHROPIC_API_KEY or PGPASSWORD: they are removed from the environment block of every
+#   docker process, also when Jano's shell already has them.
 # - docker output is captured and not printed, except the progress of docker compose up, which never sees a secret.
 # - LangFlow gets the Claude API key and the read-only password only over docker exec stdin into the waiting
 #   entrypoint wrapper (task2/langflow/entrypoint.sh handover), which exports them into the LangFlow process alone;
@@ -81,7 +82,7 @@ function Invoke-Docker {
     )
     $startInfo = New-FoliochainStartInfo -Path $Stack.Docker -Arguments $Arguments -What "docker $($Arguments[0])"
     $startInfo.UseShellExecute = $false
-    $null = $startInfo.Environment.Remove('BW_SESSION')
+    foreach ($name in 'BW_SESSION', 'ANTHROPIC_API_KEY', 'PGPASSWORD') { $null = $startInfo.Environment.Remove($name) }
     $startInfo.RedirectStandardInput = $true
     $startInfo.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
     $startInfo.RedirectStandardOutput = -not $Console

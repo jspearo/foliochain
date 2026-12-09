@@ -168,9 +168,14 @@ def compare(
     return failures
 
 
-def values_in_text(text: str, values: Mapping[str, str]) -> list[str]:
-    """Names of the values that occur in ``text`` (e.g. docker inspect output)."""
-    return sorted(name for name, value in values.items() if value in text)
+def values_in_text(text: str, values: Mapping[str, str], previous: Mapping[str, str] | None = None) -> list[str]:
+    """Names of the values (this round's and the previous round's) that occur in ``text`` (e.g. docker inspect).
+
+    Both rounds use the same names, so the two mappings are scanned separately rather than merged.
+    """
+    found = [name for name, value in values.items() if value in text]
+    found += [f"{name} (previous round)" for name, value in (previous or {}).items() if value in text]
+    return sorted(found)
 
 
 # Runs inside the LangFlow container through ``python -`` (this source on stdin, the key and ids filled in).
@@ -429,7 +434,7 @@ class Smoke:
         inspect = subprocess.run([self.docker, "inspect", *ids], capture_output=True, text=True, env=self.env)
         if inspect.returncode != 0 or not ids:
             raise CheckFailed("docker inspect of the LangFlow container failed")
-        found = values_in_text(inspect.stdout, {**(previous or {}), **values})
+        found = values_in_text(inspect.stdout, values, previous)
         for name in found:
             self.fail(f"round {number}: docker inspect of the LangFlow container contains {name}")
         if not found:

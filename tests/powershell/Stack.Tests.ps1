@@ -137,10 +137,15 @@ BeforeAll {
             $Result.Output.Contains($secret) | Should -BeFalse -Because 'secrets never appear in the output'
             $psqlInput.Contains($secret) | Should -BeFalse -Because 'Postgres receives only SCRAM verifiers'
         }
-        foreach ($call in Get-DockerCalls) { $call.bw_session | Should -BeFalse -Because 'docker never gets BW_SESSION' }
+        foreach ($call in Get-DockerCalls) {
+            $call.bw_session | Should -BeFalse -Because 'docker never gets BW_SESSION'
+            @($call.secret_env) | Should -BeNullOrEmpty -Because 'docker never gets ANTHROPIC_API_KEY or PGPASSWORD'
+        }
         foreach ($start in $Started) {
             if ($start.FileName -like '*docker*') {
                 $start.Session | Should -BeNullOrEmpty
+                @($start.Names | Where-Object { $_ -in 'BW_SESSION', 'ANTHROPIC_API_KEY', 'PGPASSWORD' }) |
+                    Should -BeNullOrEmpty -Because 'the secret variables are removed from every docker environment'
                 $environment = $start.Environment -join "`n"
                 foreach ($secret in $secrets) {
                     $environment.Contains($secret) | Should -BeFalse -Because 'no secret is in the environment of a docker process'
@@ -188,6 +193,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
                     Arguments = @($StartInfo.ArgumentList)
                     CommandLine = $StartInfo.Arguments
                     Session = $StartInfo.Environment['BW_SESSION']
+                    Names = @($StartInfo.Environment.Keys)
                     Environment = @($StartInfo.Environment.Values)
                 })
             [System.Diagnostics.Process]::Start($StartInfo)
@@ -489,6 +495,31 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $recreate = [array]::FindIndex([string[]]$commands, [Predicate[string]] { param($c) $c -like '*up -d --force-recreate langflow' })
             $send = [array]::FindIndex([string[]]$commands, [Predicate[string]] { param($c) $c -like '*handover' })
             $send | Should -BeGreaterThan $recreate
+        }
+
+        It 'keeps an ANTHROPIC_API_KEY and a PGPASSWORD of the parent shell away from every docker process' {
+            New-Fakes
+            $saved = @{ ANTHROPIC_API_KEY = $env:ANTHROPIC_API_KEY; PGPASSWORD = $env:PGPASSWORD }
+            $env:ANTHROPIC_API_KEY = $ApiKey
+            $env:PGPASSWORD = $ReaderPassword
+            try {
+                $r = Invoke-Stack @('up')
+                $env:ANTHROPIC_API_KEY | Should -BeExactly $ApiKey -Because 'the parent environment is kept'
+                $env:PGPASSWORD | Should -BeExactly $ReaderPassword -Because 'the parent environment is kept'
+            }
+            finally {
+                $env:ANTHROPIC_API_KEY = $saved.ANTHROPIC_API_KEY
+                $env:PGPASSWORD = $saved.PGPASSWORD
+            }
+            $r.ExitCode | Should -Be 0
+            $docker = @($Started | Where-Object { $_.FileName -like '*docker*' })
+            $docker.Count | Should -BeGreaterThan 0
+            foreach ($start in $docker) {
+                $start.Names | Should -Not -Contain 'ANTHROPIC_API_KEY'
+                $start.Names | Should -Not -Contain 'PGPASSWORD'
+            }
+            foreach ($call in Get-DockerCalls) { @($call.secret_env) | Should -BeNullOrEmpty }
+            (Get-State $DockerState).langflow.secrets.ANTHROPIC_API_KEY | Should -BeExactly $ApiKey
         }
 
         It 'builds the read-only URL from the role, service and database, without a password' {
