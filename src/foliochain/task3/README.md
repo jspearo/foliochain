@@ -369,7 +369,13 @@ monetary column (`stated_net`, `stated_vat`, `stated_gross`, `corrected_net`, `c
 such as `SUM`, `TOTAL`, `AVG`, `MIN`, `MAX`, arithmetic, `CAST`, `CASE`, an alias, a subquery or a CTE over them, is
 a tool error that names `month_totals`. Monetary columns may only be selected, compared or ordered as plain columns
 at the top level. `COUNT(*)` and `GROUP BY` non-monetary columns stay allowed; whatever cannot be classified with
-certainty is refused.
+certainty is refused. The guard reads nesting and neighbours from keywords and operators only, so a string such as
+`')'` cannot hide a column inside a function call.
+
+Comparisons and ordering of the amounts and of `stated_vat_rate` use their exact decimal value, not text order: the
+query tool gives these columns the collation `DECIMAL`, so `corrected_gross > 100` leaves out `9.98`, `= 15` matches
+`15.00` and `ORDER BY corrected_gross DESC` puts `799.50` before `9.98`. `COLLATE` is refused, so a statement cannot
+switch back to text order; `LIKE` and `GLOB` stay text patterns.
 
 ### Persisted fields
 

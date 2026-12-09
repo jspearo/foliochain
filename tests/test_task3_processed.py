@@ -463,6 +463,9 @@ def test_no_statement_returns_a_non_counted_document(special):
         "SELECT TOTAL(corrected_gross) FROM month_documents",
         "SELECT AVG(corrected_gross) FROM month_documents",
         "SELECT corrected_gross + 0 FROM month_documents",
+        # String literals that look like parentheses must not hide the SUM (review of PR #24).
+        "SELECT CAST(ROUND(SUM(COALESCE(NULLIF(')', ')'), NULLIF(')', ')'), corrected_gross, '(', '(', '(', '('))) "
+        "AS INTEGER) FROM month_documents",
     ],
 )
 def test_monetary_aggregation_in_sql_points_to_the_aggregate_tool(special, sql):
@@ -514,6 +517,35 @@ def test_uncorrectable_documents_come_back_with_null_corrections_and_their_reaso
     ]
     with pytest.raises(ToolInputError, match="correction_unavailable_reason"):
         query(workdir, "SELECT document_number, corrected_gross FROM month_documents")
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT document_number FROM month_documents WHERE stated_gross > 100", ["A-1"]),
+        ("SELECT document_number FROM month_documents WHERE 100 < stated_gross", ["A-1"]),
+        ("SELECT document_number FROM month_documents WHERE stated_gross < 20 ORDER BY stated_gross", ["B-7", "R-5"]),
+        ("SELECT document_number FROM month_documents WHERE stated_gross = 15", ["R-5"]),
+        ("SELECT document_number FROM month_documents WHERE stated_gross IN (55, 11.9) ORDER BY 1", ["B-7", "C-3"]),
+        ("SELECT document_number FROM month_documents WHERE stated_gross BETWEEN 50 AND 200", ["A-1", "C-3"]),
+        ("SELECT document_number FROM month_documents ORDER BY stated_gross DESC", ["A-1", "C-3", "R-5", "B-7"]),
+        ("SELECT document_number, stated_gross FROM month_documents ORDER BY 2", ["B-7", "R-5", "C-3", "A-1"]),
+        (
+            "SELECT document_number, correction_unavailable_reason FROM month_documents WHERE corrected_gross > 100",
+            ["A-1"],
+        ),
+        (
+            "SELECT document_number, corrected_gross, correction_unavailable_reason FROM month_documents "
+            "WHERE corrected_gross IS NOT NULL ORDER BY corrected_gross DESC",
+            ["A-1", "B-7"],
+        ),
+        ("SELECT document_number FROM month_documents WHERE stated_vat_rate > 0.1 ORDER BY 1", ["A-1", "B-7"]),
+    ],
+)
+def test_amounts_and_rates_compare_and_order_as_exact_decimals(special, sql, expected):
+    # Stated gross 123.00, 55.00, 15.00 and 11.90: as text "123.00" < "15.00" < "55.00" and "11.90" > "100".
+    workdir, _ = special
+    assert [row["document_number"] for row in query(workdir, sql)["rows"]] == expected
 
 
 # Counted and non-counted documents

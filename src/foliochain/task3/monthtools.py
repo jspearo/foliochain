@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 from foliochain.task3 import index as idx
@@ -35,6 +35,8 @@ VIEW = "month_documents"
 GROUP_BY = ("supplier", "category", "document_type", "vat_rate")
 CORRECTED_COLUMNS = ("corrected_net", "corrected_vat", "corrected_gross")
 _INTEGER_COLUMNS = frozenset({"counted", "discrepancy", "attachment_position"})
+# Stored as exact decimal strings; the query tool compares and orders them by value (collation DECIMAL), not as text.
+DECIMAL_COLUMNS = sqlguard.MONEY_COLUMNS | {"stated_vat_rate"}
 _AMOUNT_KEYS = ("net", "vat", "gross")
 
 
@@ -77,9 +79,8 @@ class MonthTools:
         rows = self._facts(counted=True)
         conn = sqlite3.connect(":memory:", isolation_level=None)
         try:
-            columns = ", ".join(
-                f"{name} {'INTEGER' if name in _INTEGER_COLUMNS else 'TEXT'}" for name in idx.FACT_COLUMNS
-            )
+            columns = ", ".join(f"{name} {_column_type(name)}" for name in idx.FACT_COLUMNS)
+            conn.create_collation("DECIMAL", _decimal_order)
             conn.execute(f"CREATE TABLE {VIEW} ({columns})")
             conn.executemany(
                 f"INSERT INTO {VIEW} VALUES ({', '.join('?' * len(idx.FACT_COLUMNS))})",
@@ -194,6 +195,27 @@ def _only_the_view(action: int, arg1: object, arg2: object, database: object, *_
     if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, getattr(sqlite3, "SQLITE_RECURSIVE", 33)):
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
+
+
+def _column_type(name: str) -> str:
+    if name in _INTEGER_COLUMNS:
+        return "INTEGER"
+    return "TEXT COLLATE DECIMAL" if name in DECIMAL_COLUMNS else "TEXT"
+
+
+def _decimal_key(text: str) -> tuple[int, Decimal, str]:
+    """Decimal strings by exact value, before anything else (in text order), so the order is total."""
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return (1, Decimal(0), text)
+    return (0, value, "") if value.is_finite() else (1, Decimal(0), text)
+
+
+def _decimal_order(left: str, right: str) -> int:
+    """SQLite collation DECIMAL: ``'9.98' < '100' < '799.50'`` and ``'100' = '100.00'``."""
+    a, b = _decimal_key(left), _decimal_key(right)
+    return (a > b) - (a < b)
 
 
 def _amounts(doc: dict[str, Any], prefix: str) -> dict[str, str | None]:

@@ -135,7 +135,8 @@ def check_row_level(sql: str, *, aggregate_tools: str) -> None:
     for position, token in enumerate(items):
         if token.symbol == "COLLATE":
             raise SqlRefused(
-                "COLLATE is not allowed: amounts and VAT rates compare and order as exact decimals, other columns as text"
+                "COLLATE is not allowed: amounts and VAT rates compare and order as exact decimals, other columns "
+                "as text"
             )
         if token.symbol == ")":
             depth -= 1
