@@ -81,8 +81,9 @@ Anything else ends with a `foliochain:` error message and a non-zero exit code.
 ## Task 2 runtime
 
 Postgres with the demo month and LangFlow, started, stopped and reset with one PowerShell command each
-(`pwsh task2/stack.ps1 up|stop|reset`); the database passwords come from Bitwarden. See
-[task2/README.md](task2/README.md).
+(`pwsh task2/stack.ps1 up|stop|reset`); the database passwords and the Claude API key come from Bitwarden. See
+[task2/README.md](task2/README.md). The LangFlow agent (Claude, a read-only SQL tool and a calculator), which `up`
+loads ready to use, is described in [task2/langflow/README.md](task2/langflow/README.md).
 
 ## Demo month
 

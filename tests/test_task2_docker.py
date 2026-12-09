@@ -2,7 +2,7 @@
 
 It needs Docker, pwsh and network access to pull the images, so it runs only with FOLIOCHAIN_DOCKER_TESTS=1 (the
 CI job task2 sets it) and is skipped otherwise. It uses a unique Compose project and free ports, generated test
-passwords (never printed), and always removes what it created.
+passwords and a generated fictional API key (never printed), and always removes what it created.
 """
 
 import json
@@ -22,7 +22,12 @@ ROOT = Path(__file__).resolve().parent.parent
 STACK = ROOT / "task2" / "stack.ps1"
 COMPOSE = ROOT / "task2" / "docker-compose.yml"
 FAKE_BW = ROOT / "tests" / "powershell" / "fake_bw.py"
-ITEMS = {"foliochain/task2-postgres-admin": "admin", "foliochain/task2-postgres-reader": "reader"}
+# The two database passwords of #5 and the Claude API key of #2 (a fictional key; LangFlow never calls Claude here).
+ITEMS = {
+    "foliochain/task2-postgres-admin": "admin",
+    "foliochain/task2-postgres-reader": "reader",
+    "foliochain/ANTHROPIC_API_KEY": "api key",
+}
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("FOLIOCHAIN_DOCKER_TESTS") != "1",
@@ -50,7 +55,7 @@ def stack(tmp_path):
     wrapper.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{FAKE_BW}' '{state}' \"$@\"\n")
     wrapper.chmod(0o755)
 
-    env = {k: v for k, v in os.environ.items() if k not in ("BW_SESSION", "COMPOSE_PROJECT_NAME")}
+    env = {k: v for k, v in os.environ.items() if k not in ("BW_SESSION", "COMPOSE_PROJECT_NAME", "FOLIOCHAIN_MODEL")}
     env |= {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "FOLIOCHAIN_TASK2_PROJECT": project,
@@ -104,7 +109,12 @@ def test_up_stop_up_reset(stack):
     volumes = sorted(f"{project}_{name}" for name in ("langflow-data", "postgres-data"))
     port = stack["env"]["FOLIOCHAIN_LANGFLOW_PORT"]
 
-    check(stack["run"]("up"), "foliochain task 2 is up", f"LangFlow  http://127.0.0.1:{port}")
+    check(
+        stack["run"]("up"),
+        "foliochain task 2 is up",
+        f"LangFlow  http://127.0.0.1:{port}",
+        "Flow      foliochain task 2 agent (model claude-sonnet-5-5;",
+    )
     assert len(running(project)) == 2
     assert_no_plaintext(stack)
 

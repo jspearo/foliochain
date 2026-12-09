@@ -4,8 +4,14 @@
 # - Role passwords never go into a process argument, a file or the output. Postgres receives each one only as a
 #   SCRAM verifier (ALTER ROLE ... PASSWORD 'SCRAM-SHA-256$...') over docker exec stdin; the plaintext reaches the
 #   container only for a login check, over stdin into the memory of one short-lived process.
-# - docker never gets BW_SESSION: it is removed from the environment block of every docker process.
+# - docker never gets BW_SESSION, ANTHROPIC_API_KEY or PGPASSWORD: they are removed from the environment block of every
+#   docker process, also when Jano's shell already has them.
 # - docker output is captured and not printed, except the progress of docker compose up, which never sees a secret.
+# - LangFlow gets the Claude API key and the read-only password only over docker exec stdin into the waiting
+#   entrypoint wrapper (task2/langflow/entrypoint.sh handover), which exports them into the LangFlow process alone;
+#   never through the compose file, the container environment or a docker argument or environment variable. The
+#   Generic variables (model name, database URL without a password) go to LangFlow's API from inside the container
+#   (task2/langflow/set_variables.py, also over stdin); nothing reads a variable value back.
 
 $script:StackProjectDefault = 'foliochain'
 $script:StackDatabase = 'foliochain'
@@ -19,6 +25,13 @@ $script:StackVolumeNames = @('postgres-data', 'langflow-data')
 $script:StackProjectLabel = 'com.docker.compose.project'
 $script:StackPasswordLength = 32
 $script:StackRepairHint = 'Run: pwsh task2/stack.ps1 repair'
+$script:StackUpCommand = 'pwsh task2/stack.ps1 up'
+$script:StackDefaultModel = 'claude-sonnet-5-5'
+# The Compose service name of Postgres is the host name LangFlow reaches it under (LANGFLOW_SSRF_ALLOWED_HOSTS).
+$script:StackPostgresService = 'postgres'
+$script:StackHandover = @('exec', '-T', 'langflow', 'sh', '/foliochain/langflow/entrypoint.sh', 'handover')
+$script:StackSetVariables = @('exec', '-T', 'langflow', 'python', '/foliochain/langflow/set_variables.py')
+$script:StackVariableStepSeconds = 120
 # A readiness probe gets the time left until the deadline of -ReadyTimeoutSeconds, but at least this long, so that
 # each probe can run once even close to the deadline.
 $script:StackProbeMinSeconds = 5
@@ -69,7 +82,7 @@ function Invoke-Docker {
     )
     $startInfo = New-FoliochainStartInfo -Path $Stack.Docker -Arguments $Arguments -What "docker $($Arguments[0])"
     $startInfo.UseShellExecute = $false
-    $null = $startInfo.Environment.Remove('BW_SESSION')
+    foreach ($name in 'BW_SESSION', 'ANTHROPIC_API_KEY', 'PGPASSWORD') { $null = $startInfo.Environment.Remove($name) }
     $startInfo.RedirectStandardInput = $true
     $startInfo.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
     $startInfo.RedirectStandardOutput = -not $Console
@@ -270,20 +283,116 @@ function Get-StackPort {
     $address
 }
 
+function Get-StackModel {
+    # FOLIOCHAIN_MODEL from Jano's environment when it is set, else the default. Not a secret.
+    $model = if ($env:FOLIOCHAIN_MODEL) { $env:FOLIOCHAIN_MODEL.Trim() } else { '' }
+    if (-not $model) { return $script:StackDefaultModel }
+    if ($model -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}\z') {
+        throw (New-FoliochainError 'FOLIOCHAIN_MODEL must be a Claude model name (letters, digits and . _ : @ / -), e.g. claude-sonnet-5-5.')
+    }
+    $model
+}
+
+function Get-StackReaderUrl {
+    # The read-only connection URL for LangFlow's SQL tool: role, service host, port and database, never a password
+    # (LangFlow stores it as plain text; libpq takes the password from PGPASSWORD in the LangFlow process).
+    param(
+        [string]$Role = $script:StackReaderRole,
+        [string]$Server = $script:StackPostgresService,
+        [int]$Port = 5432,
+        [string]$Database = $script:StackDatabase
+    )
+    foreach ($part in $Role, $Server, $Database) {
+        if ($part -cnotmatch '\A[a-z0-9_-]+\z') { throw (New-FoliochainError 'The read-only database URL can only be built from plain names.') }
+    }
+    "postgresql://$Role@${Server}:$Port/$Database"
+}
+
+function Get-StackFlow {
+    # Id and name of the flow that LangFlow loads from task2/langflow/ (not secrets).
+    param([Parameter(Mandatory)][string]$Path)
+    try { $flow = Get-Content -Raw -Path $Path -ErrorAction Stop | ConvertFrom-Json -AsHashtable -Depth 200 }
+    catch { throw (New-FoliochainError "The flow file $Path is missing or not valid JSON.") }
+    if ($flow['id'] -isnot [string] -or $flow['id'] -cnotmatch '\A[0-9a-f-]{36}\z' -or $flow['name'] -isnot [string]) {
+        throw (New-FoliochainError "The flow file $Path has no valid id and name.")
+    }
+    @{ Id = $flow['id']; Name = $flow['name'] }
+}
+
+function Test-StackSecretLine {
+    # A secret that the hand-over can carry: one line of printable ASCII without spaces.
+    param([AllowNull()][AllowEmptyString()][string]$Value)
+    [bool]$Value -and $Value -cmatch '\A[\x21-\x7E]+\z'
+}
+
+function Send-StackSecrets {
+    # Hands the API key and the read-only password to the LangFlow entrypoint wrapper over docker exec stdin.
+    param(
+        [Parameter(Mandatory)][hashtable]$Stack, [Parameter(Mandatory)][string]$ApiKey, [Parameter(Mandatory)][string]$ReaderPassword,
+        [Parameter(Mandatory)][datetime]$Deadline
+    )
+    $handover = "ANTHROPIC_API_KEY=$ApiKey`nPGPASSWORD=$ReaderPassword`n"
+    $result = Invoke-Compose -Stack $Stack -Arguments $script:StackHandover -StdIn $handover -Deadline $Deadline
+    if ($result['TimedOut']) { throw (New-FoliochainError 'Handing the API key and the read-only password to LangFlow did not finish in time.') }
+    if ($result.ExitCode -ne 0) {
+        throw (New-FoliochainError ("Handing the API key and the read-only password to LangFlow failed (exit code $($result.ExitCode)). " +
+                "See: docker compose -p $($Stack.Project) logs langflow"))
+    }
+}
+
+function Set-StackVariables {
+    # Creates or updates the Generic variables FOLIOCHAIN_MODEL and TASK2_READONLY_DATABASE_URL through LangFlow's
+    # API, from inside the container, and checks that the flow is loaded. Returns the step's report lines.
+    param(
+        [Parameter(Mandatory)][hashtable]$Stack, [Parameter(Mandatory)][string]$Model, [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$FlowId, [Parameter(Mandatory)][datetime]$Deadline
+    )
+    $values = [ordered]@{ FOLIOCHAIN_MODEL = $Model; TASK2_READONLY_DATABASE_URL = $Url } | ConvertTo-Json -Compress
+    # Retried while LangFlow finishes starting up, but not longer than StackVariableStepSeconds.
+    $stepDeadline = [datetime]::UtcNow.AddSeconds($script:StackVariableStepSeconds)
+    if ($stepDeadline -gt $Deadline) { $stepDeadline = $Deadline }
+    $last = @{ Result = $null }
+    $done = Wait-StackCondition -Deadline $stepDeadline -Test {
+        $last.Result = Invoke-Compose -Stack $Stack -Arguments ($script:StackSetVariables + @($FlowId)) -StdIn $values -Deadline $Deadline
+        $last.Result.ExitCode -eq 0
+    }
+    if (-not $done) {
+        throw (New-FoliochainError ("Setting the LangFlow variables FOLIOCHAIN_MODEL and TASK2_READONLY_DATABASE_URL, or finding the flow, " +
+                "failed. See: docker compose -p $($Stack.Project) logs langflow"))
+    }
+    @($last.Result.Output -split '\r?\n' | Where-Object { $_ })
+}
+
 function Invoke-StackUp {
     param([Parameter(Mandatory)][hashtable]$Stack, [Parameter(Mandatory)][int]$ReadyTimeoutSeconds)
-    $bw = Initialize-Bitwarden
+    # Everything that can fail without Docker comes first, so that a failure starts no container.
+    $flow = Get-StackFlow -Path $Stack.FlowFile
+    $model = Get-StackModel
+    $url = Get-StackReaderUrl
+    $bw = Initialize-Bitwarden -Command $script:StackUpCommand
     $passwords = Get-StackPasswords -Bw $bw
+    $apiKey = Get-AnthropicKey -Bw $bw
+    if (-not (Test-StackSecretLine $apiKey)) {
+        throw (New-FoliochainError ("The Claude API key in Bitwarden item '$($script:DefaultItemName)' is not one line of printable " +
+                'characters. Store it again: pwsh scripts/Set-AnthropicKey.ps1'))
+    }
+    $bw = $null  # the session is not needed any more
 
     Assert-DockerEngine -Stack $Stack
     Write-Host "Starting Postgres and LangFlow (Compose project '$($Stack.Project)'); the first run downloads the images ..."
-    $up = Invoke-Compose -Stack $Stack -Arguments @('up', '-d') -Console
+    $up = Invoke-Compose -Stack $Stack -Arguments @('up', '-d', $script:StackPostgresService) -Console
+    if ($up.ExitCode -eq 0) {
+        # A new LangFlow container on every run: it waits for the secrets of this run, and the volume is kept.
+        $up = Invoke-Compose -Stack $Stack -Arguments @('up', '-d', '--force-recreate', 'langflow') -Console
+    }
     if ($up.ExitCode -ne 0) {
         throw (New-FoliochainError "docker compose up failed (exit code $($up.ExitCode)); see the Docker output above.")
     }
 
     $deadline = [datetime]::UtcNow.AddSeconds($ReadyTimeoutSeconds)
     $timeout = "within $ReadyTimeoutSeconds s (the limit of -ReadyTimeoutSeconds)"
+    Send-StackSecrets -Stack $Stack -ApiKey $apiKey -ReaderPassword $passwords[$script:StackReaderRole] -Deadline $deadline
+    $apiKey = $null
     # A fresh volume loads the seed on a server that listens only on its socket; TCP means the load is finished.
     $pgReady = Wait-StackCondition -Deadline $deadline -Test {
         (Invoke-Compose -Stack $Stack -Arguments @('exec', '-T', 'postgres', 'pg_isready', '-q', '-h', '127.0.0.1', '-p', '5432') -Deadline $deadline).ExitCode -eq 0
@@ -316,9 +425,16 @@ function Invoke-StackUp {
     }
     $postgres = Get-StackPort -Stack $Stack -Service 'postgres' -Port 5432 -Deadline $deadline
     if (-not $postgres) { throw (New-FoliochainError 'docker compose port did not report the Postgres port.') }
+    $report = Set-StackVariables -Stack $Stack -Model $model -Url $url -FlowId $flow.Id -Deadline $deadline
+    foreach ($name in 'FOLIOCHAIN_MODEL', 'TASK2_READONLY_DATABASE_URL') {
+        if (@($report | Where-Object { $_ -cin "created $name", "updated $name" }).Count -ne 1) {
+            throw (New-FoliochainError "LangFlow did not confirm the variable $name.")
+        }
+    }
 
     Write-Host "foliochain task 2 is up (Compose project '$($Stack.Project)'):"
     Write-Host "  LangFlow  http://$langflow"
+    Write-Host "  Flow      $($flow.Name) (model $model; open it and click Playground)"
     Write-Host "  Postgres  $postgres, database $($script:StackDatabase)"
     Write-Host "            read-only role $reader (password: Bitwarden item '$($script:StackItems[$reader])')"
     Write-Host "            admin role $($script:StackAdminRole) (password: Bitwarden item '$($script:StackItems[$script:StackAdminRole])')"

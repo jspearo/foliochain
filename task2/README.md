@@ -3,20 +3,24 @@
 The no-code agent of task 2 works on a Postgres database that holds the **fictional** demo month
 (see [Demo month](../README.md#demo-month)). LangFlow runs next to it. Both run in Docker Desktop on Windows, and
 their ports are bound to `127.0.0.1` only. One PowerShell command starts, stops or resets everything. The LangFlow
-flow itself comes with [#7](https://github.com/jspearo/foliochain/issues/7).
+flow (an agent with Claude, a SQL tool on the read-only role and a calculator) is in [langflow/](langflow/README.md);
+`up` loads it and sets its variables.
 
 ## What you need
 
 - PowerShell 7 (`pwsh`), Docker Desktop (running), and the [Bitwarden CLI](https://bitwarden.com/help/cli/) (`bw`).
-- **The only manual steps:** `bw login` once, and typing the master password when `bw unlock` asks for it (the
-  script runs `bw unlock` itself when the vault is locked). No environment variable and no `.env` file is needed.
+- **The only manual steps:** `bw login` once, storing the Claude API key once with `pwsh scripts/Set-AnthropicKey.ps1`
+  (see [../README.md](../README.md)), and typing the master password when `bw unlock` asks for it (the script runs
+  `bw unlock` itself when the vault is locked). No environment variable and no `.env` file is needed.
   (Only if Bitwarden ever holds two items with the same name, `repair` asks which one to keep.)
 
 ## The actions
 
 Run them from the repository root.
 
-**Start** (first run: creates the Bitwarden items, downloads the images and loads the demo month):
+**Start** (first run: creates the Bitwarden items, downloads the images and loads the demo month; every run
+recreates the LangFlow container, hands it the Claude API key and the read-only password over stdin and sets the
+flow's variables, see [langflow/README.md](langflow/README.md)):
 
 ```powershell
 pwsh task2/stack.ps1 up
@@ -30,13 +34,15 @@ Created Bitwarden item 'foliochain/task2-postgres-reader' with a new random pass
 Starting Postgres and LangFlow (Compose project 'foliochain'); the first run downloads the images ...
 foliochain task 2 is up (Compose project 'foliochain'):
   LangFlow  http://127.0.0.1:7860
+  Flow      foliochain task 2 agent (model claude-sonnet-5-5; open it and click Playground)
   Postgres  127.0.0.1:5432, database foliochain
             read-only role foliochain_reader (password: Bitwarden item 'foliochain/task2-postgres-reader')
             admin role foliochain_admin (password: Bitwarden item 'foliochain/task2-postgres-admin')
 ```
 
 `up` is also the plain `pwsh task2/stack.ps1`. It waits up to 300 seconds until Postgres accepts the read-only login
-with its Bitwarden password and LangFlow answers on its port (`-ReadyTimeoutSeconds` changes the limit). Each
+with its Bitwarden password, LangFlow answers on its port and the flow's variables are set (`-ReadyTimeoutSeconds`
+changes the limit). Each
 check gets the time left until that limit (at least 5 seconds); a `docker exec` that hangs is stopped then, so `up`
 always ends.
 
@@ -159,8 +165,10 @@ inspect` of every project container and image, `docker logs`, the exported conta
 the contents of the project volumes, and the host files a run creates. It reports only "value #N found in ...", and
 every line it prints (including file, container and volume names, host paths and unreadable-file errors) has each
 value replaced by `<value #N>`; a directory it cannot list is an error. The integration test runs it after `up` and
-after `stop`. **Every later consumer (LangFlow's database connection in #7) must keep this scan passing:** extend
-the scan to what it adds and deliver the read-only password without `environment`, `env_file` or build args.
+after `stop`, with the Claude API key (a fictional one in the test) among the scanned values. LangFlow's database
+connection keeps this scan passing: the read-only password and the API key reach the LangFlow process only over
+`docker exec` stdin (never `environment`, `env_file` or build args), the URL LangFlow stores has no password, and
+the API key is stored only encrypted (see [langflow/README.md](langflow/README.md)).
 
 ## Database: schema and mapping from the manifest
 
@@ -257,7 +265,11 @@ uv run python -m foliochain.task2.seed check     # committed seed equals fresh o
 pwsh -NoProfile -Command "Invoke-Pester -Path tests/powershell/Stack.Tests.ps1"   # stack.ps1 with fake bw + docker
 uv run python -m foliochain.task2.dbcheck        # Docker on Linux: throw-away Postgres against the manifest
 FOLIOCHAIN_DOCKER_TESTS=1 uv run python -m pytest -q tests/test_task2_docker.py  # Docker: up, stop, up, reset
+uv run python -m foliochain.task2.loadcheck      # Docker: the LangFlow flow loads in the pinned image
+uv run python -m foliochain.task2.smoke          # Docker: LangFlow startup and restart with fictional values
 ```
+
+The LangFlow checks are described in [langflow/README.md](langflow/README.md#checks).
 
 The **DB check** starts only Postgres under its own Compose project (`foliochain-check-<random>`, throw-away volumes,
 a free port), with random passwords delivered as `stack.ps1` does and never printed. It waits for the seed (180 s,

@@ -18,6 +18,10 @@ BeforeAll {
     $script:ReaderPassword = 'fictionalReaderPassword012345678'
     $script:OldPassword = 'fictionalOldPassword0123456789ab'
     $script:FakeSession = 'fictional-bw-session-stack-4242'
+    $script:ApiKeyItem = 'foliochain/ANTHROPIC_API_KEY'
+    $script:ApiKey = 'fictional-claude-api-key-0123456789abcdef'
+    $script:FlowId = (Get-Content -Raw (Join-Path $Root 'task2/langflow/flow.json') | ConvertFrom-Json).id
+    $script:ReaderUrl = 'postgresql://foliochain_reader@postgres:5432/foliochain'
 
     # The helpers must exist so that Pester can mock them; the script dot-sources its own copy, and Pester's mock
     # takes precedence over it.
@@ -55,9 +59,16 @@ BeforeAll {
             [string]$Down = 'ok',
             [object[]]$Containers = @(),
             [object[]]$Volumes = @(),
+            [string]$Handover = 'ok',
+            [string]$Api = 'ok',
+            [object[]]$Variables = @(),
+            [string[]]$Flows = @($FlowId),
+            [switch]$NoApiKey,
             [switch]$NoBw,
             [switch]$NoDocker
         )
+        # The Claude API key item of #2 is in the vault unless -NoApiKey.
+        if (-not $NoApiKey) { $Items = @($Items) + @((New-LoginItem $ApiKeyItem $ApiKey -Id 'item-key')) }
         $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('n'))
         $null = New-Item -ItemType Directory -Path $dir
         $script:BwState = Join-Path $dir 'bw-state.json'
@@ -70,6 +81,8 @@ BeforeAll {
             engine = $Engine; compose = 'ok'; up = $Up; pg_ready = $PgReady; login = $Login; psql = $Psql; hang = $Hang
             stop = $Stop; down = $Down; containers = @($Containers); volumes = @($Volumes); verifiers = @{}
             ports = @{ langflow = '127.0.0.1:7860'; postgres = '127.0.0.1:5432' }; calls = @()
+            langflow = [ordered]@{ secrets = $null; created = 0; handover = $Handover; api = $Api; variables = @($Variables)
+                flows = @($Flows); api_calls = @() }
         } | ConvertTo-Json -Depth 10 | Set-Content -Path $DockerState -Encoding utf8NoBOM
         if (-not $NoBw) { New-Wrapper -Dir $dir -Name 'bw' -Target $FakeBw -StatePath $BwState }
         if (-not $NoDocker) { New-Wrapper -Dir $dir -Name 'docker' -Target $FakeDocker -StatePath $DockerState }
@@ -113,7 +126,7 @@ BeforeAll {
     function Assert-NoLeak {
         # No password and no session value in any recorded argument, in the output, or in the SQL sent to psql.
         $state = Get-State $BwState
-        $secrets = @($AdminPassword, $ReaderPassword, $OldPassword, $FakeSession) +
+        $secrets = @($AdminPassword, $ReaderPassword, $OldPassword, $FakeSession, $ApiKey) +
         @($state.items | ForEach-Object { $_.login.password } | Where-Object { $_ })
         $arguments = (@($Started | ForEach-Object { "$($_.FileName) $($_.Arguments -join ' ') $($_.CommandLine)" }) +
             (Get-BwCommands) + (Get-DockerCommands)) -join "`n"
@@ -124,9 +137,39 @@ BeforeAll {
             $Result.Output.Contains($secret) | Should -BeFalse -Because 'secrets never appear in the output'
             $psqlInput.Contains($secret) | Should -BeFalse -Because 'Postgres receives only SCRAM verifiers'
         }
-        foreach ($call in Get-DockerCalls) { $call.bw_session | Should -BeFalse -Because 'docker never gets BW_SESSION' }
+        foreach ($call in Get-DockerCalls) {
+            $call.bw_session | Should -BeFalse -Because 'docker never gets BW_SESSION'
+            @($call.secret_env) | Should -BeNullOrEmpty -Because 'docker never gets ANTHROPIC_API_KEY or PGPASSWORD'
+        }
         foreach ($start in $Started) {
-            if ($start.FileName -like '*docker*') { $start.Session | Should -BeNullOrEmpty }
+            if ($start.FileName -like '*docker*') {
+                $start.Session | Should -BeNullOrEmpty
+                @($start.Names | Where-Object { $_ -in 'BW_SESSION', 'ANTHROPIC_API_KEY', 'PGPASSWORD' }) |
+                    Should -BeNullOrEmpty -Because 'the secret variables are removed from every docker environment'
+                $environment = $start.Environment -join "`n"
+                foreach ($secret in $secrets) {
+                    $environment.Contains($secret) | Should -BeFalse -Because 'no secret is in the environment of a docker process'
+                }
+            }
+        }
+        # The API key goes to docker only as the hand-over stdin of the LangFlow wrapper; a database password only
+        # there (the read-only one, as PGPASSWORD) and to the Postgres login probe of #5.
+        $docker = (Get-State $DockerState)
+        foreach ($call in @($docker.calls)) {
+            $handover = $call.args -contains 'handover'
+            $login = $call.args -contains 'postgres' -and $call.args -contains 'sh'
+            foreach ($secret in $secrets) {
+                if ($call.stdin.Contains($secret)) {
+                    ($handover -or $login) | Should -BeTrue -Because "only the hand-over and the login probe get a secret: $($call.args -join ' ')"
+                }
+            }
+        }
+        if ($docker.Contains('langflow')) {
+            $api = ($docker.langflow.api_calls | ConvertTo-Json -Depth 10 -Compress)
+            foreach ($secret in $secrets) { "$api".Contains($secret) | Should -BeFalse -Because 'no secret goes to the LangFlow API' }
+            foreach ($variable in @($docker.langflow.variables)) {
+                foreach ($secret in $secrets) { "$($variable.value)".Contains($secret) | Should -BeFalse }
+            }
         }
     }
 }
@@ -150,6 +193,8 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
                     Arguments = @($StartInfo.ArgumentList)
                     CommandLine = $StartInfo.Arguments
                     Session = $StartInfo.Environment['BW_SESSION']
+                    Names = @($StartInfo.Environment.Keys)
+                    Environment = @($StartInfo.Environment.Values)
                 })
             [System.Diagnostics.Process]::Start($StartInfo)
         }
@@ -247,7 +292,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $r.ExitCode | Should -Be 0
             (Get-BwCommands)[0..1] | Should -Be @('status', 'sync')
             @(Get-BwCommands | Where-Object { $_ -like 'create*' -or $_ -like 'edit*' }) | Should -HaveCount 0
-            (Get-State $BwState).items | Should -HaveCount 2
+            (Get-State $BwState).items | Should -HaveCount 3
             $verifiers = (Get-State $DockerState).verifiers
             Test-Scram $verifiers['foliochain_reader'] $ReaderPassword | Should -BeTrue
             Test-Scram $verifiers['foliochain_admin'] $AdminPassword | Should -BeTrue
@@ -270,7 +315,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $r.ExitCode | Should -Be 0
             @(Get-BwCommands | Where-Object { $_ -eq 'create item' }) | Should -HaveCount 2
             @(Get-BwCommands | Where-Object { $_ -like 'get item *' }) | Should -HaveCount 2
-            $items = (Get-State $BwState).items
+            $items = @((Get-State $BwState).items | Where-Object { $_.name -ne $ApiKeyItem })
             ($items | ForEach-Object name | Sort-Object) | Should -Be @($AdminItem, $ReaderItem)
             foreach ($item in $items) { $item.login.password | Should -MatchExactly '^[A-Za-z0-9]{32}$' }
             $items[0].login.password | Should -Not -Be $items[1].login.password
@@ -351,7 +396,9 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $r.Output | Should -Match ([regex]::Escape('Postgres  127.0.0.1:5432, database foliochain'))
             $r.Output | Should -Match ([regex]::Escape("read-only role foliochain_reader (password: Bitwarden item '$ReaderItem')"))
             $commands = Get-DockerCommands
-            $commands | Should -Contain "compose -p foliochain -f $(Join-Path $Root 'task2/docker-compose.yml') up -d"
+            $compose = "compose -p foliochain -f $(Join-Path $Root 'task2/docker-compose.yml')"
+            $commands | Should -Contain "$compose up -d postgres"
+            $commands | Should -Contain "$compose up -d --force-recreate langflow"
             $psql = @(Get-DockerCalls | Where-Object { $_.args -contains 'psql' -and $_.args -notcontains 'sh' })
             $psql | Should -HaveCount 1
             $psql[0].stdin | Should -Match "^ALTER ROLE foliochain_admin PASSWORD 'SCRAM-SHA-256\`$4096:[^']+';\nALTER ROLE foliochain_reader PASSWORD 'SCRAM-SHA-256\`$4096:[^']+';\n$"
@@ -393,6 +440,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             @{ Probe = 'pg_isready'; Pattern = 'Postgres did not become ready within 1 s' }
             @{ Probe = 'psql'; Pattern = 'Setting the role passwords in Postgres did not finish within 1 s' }
             @{ Probe = 'sh'; Pattern = 'did not accept a login of foliochain_reader with its Bitwarden password within 1 s' }
+            @{ Probe = 'handover'; Pattern = 'Handing the API key and the read-only password to LangFlow did not finish in time' }
         ) {
             New-Fakes -Hang $Probe
             $clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -426,6 +474,212 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             $r = Invoke-Stack @('up') -Timeout 1
             $r.ExitCode | Should -Be 1
             $r.Output | Should -Match 'LangFlow did not answer on its localhost port within 1 s'
+        }
+    }
+
+    Context 'up: LangFlow' {
+        It 'hands the API key and the read-only password to the LangFlow wrapper over stdin only' {
+            New-Fakes
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 0
+            $handover = @(Get-DockerCalls | Where-Object { $_.args -contains 'handover' })
+            $handover | Should -HaveCount 1
+            $handover[0].args[-6..-1] | Should -Be @('exec', '-T', 'langflow', 'sh', '/foliochain/langflow/entrypoint.sh', 'handover')
+            $handover[0].stdin | Should -BeExactly "ANTHROPIC_API_KEY=$ApiKey`nPGPASSWORD=$ReaderPassword`n"
+            $langflow = (Get-State $DockerState).langflow
+            $langflow.secrets.PGPASSWORD | Should -BeExactly $ReaderPassword
+            $langflow.secrets.ANTHROPIC_API_KEY | Should -BeExactly $ApiKey
+            $handover[0].stdin.Contains($AdminPassword) | Should -BeFalse -Because 'the admin password never reaches LangFlow'
+            # The hand-over follows the new LangFlow container.
+            $commands = Get-DockerCommands
+            $recreate = [array]::FindIndex([string[]]$commands, [Predicate[string]] { param($c) $c -like '*up -d --force-recreate langflow' })
+            $send = [array]::FindIndex([string[]]$commands, [Predicate[string]] { param($c) $c -like '*handover' })
+            $send | Should -BeGreaterThan $recreate
+        }
+
+        It 'keeps an ANTHROPIC_API_KEY and a PGPASSWORD of the parent shell away from every docker process' {
+            New-Fakes
+            $saved = @{ ANTHROPIC_API_KEY = $env:ANTHROPIC_API_KEY; PGPASSWORD = $env:PGPASSWORD }
+            $env:ANTHROPIC_API_KEY = $ApiKey
+            $env:PGPASSWORD = $ReaderPassword
+            try {
+                $r = Invoke-Stack @('up')
+                $env:ANTHROPIC_API_KEY | Should -BeExactly $ApiKey -Because 'the parent environment is kept'
+                $env:PGPASSWORD | Should -BeExactly $ReaderPassword -Because 'the parent environment is kept'
+            }
+            finally {
+                $env:ANTHROPIC_API_KEY = $saved.ANTHROPIC_API_KEY
+                $env:PGPASSWORD = $saved.PGPASSWORD
+            }
+            $r.ExitCode | Should -Be 0
+            $docker = @($Started | Where-Object { $_.FileName -like '*docker*' })
+            $docker.Count | Should -BeGreaterThan 0
+            foreach ($start in $docker) {
+                $start.Names | Should -Not -Contain 'ANTHROPIC_API_KEY'
+                $start.Names | Should -Not -Contain 'PGPASSWORD'
+            }
+            foreach ($call in Get-DockerCalls) { @($call.secret_env) | Should -BeNullOrEmpty }
+            (Get-State $DockerState).langflow.secrets.ANTHROPIC_API_KEY | Should -BeExactly $ApiKey
+        }
+
+        It 'builds the read-only URL from the role, service and database, without a password' {
+            Get-StackReaderUrl -Role 'fictional_reader' -Server 'fictional-db' -Port 6543 -Database 'fictional_db' |
+                Should -BeExactly 'postgresql://fictional_reader@fictional-db:6543/fictional_db'
+            Get-StackReaderUrl | Should -BeExactly $ReaderUrl
+            Get-StackReaderUrl | Should -Not -Match '://[^/@]*:[^/@]*@' -Because 'the URL has no user:password@ part'
+            { Get-StackReaderUrl -Role 'reader:secret' } | Should -Throw '*plain names*'
+        }
+
+        It 'creates the Generic variables when they are missing and sends no secret to the LangFlow API' {
+            New-Fakes
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 0
+            $langflow = (Get-State $DockerState).langflow
+            $byName = @{}; foreach ($v in $langflow.variables) { $byName[$v.name] = $v }
+            $byName.Keys | Sort-Object | Should -Be @('FOLIOCHAIN_MODEL', 'TASK2_READONLY_DATABASE_URL')
+            $byName['FOLIOCHAIN_MODEL'].type | Should -Be 'Generic'
+            $byName['FOLIOCHAIN_MODEL'].value | Should -BeExactly 'claude-sonnet-5-5'
+            $byName['TASK2_READONLY_DATABASE_URL'].type | Should -Be 'Generic'
+            $byName['TASK2_READONLY_DATABASE_URL'].value | Should -BeExactly $ReaderUrl
+            @($langflow.api_calls | Where-Object { $_.method -eq 'POST' } | ForEach-Object { $_.body.name }) |
+                Should -Be @('FOLIOCHAIN_MODEL', 'TASK2_READONLY_DATABASE_URL')
+            $step = @(Get-DockerCalls | Where-Object { $_.args -contains '/foliochain/langflow/set_variables.py' })
+            $step[0].args[-1] | Should -Be $FlowId
+            $step[0].stdin.Contains($ReaderPassword) | Should -BeFalse
+            $r.Output | Should -Match ([regex]::Escape('Flow      foliochain task 2 agent (model claude-sonnet-5-5; open it and click Playground)'))
+        }
+
+        It 'updates the variables when they exist, also a Credential placeholder, without duplicates' {
+            New-Fakes -Variables @(
+                @{ id = 'var-model'; name = 'FOLIOCHAIN_MODEL'; type = 'Credential'; value = '' },
+                @{ id = 'var-url'; name = 'TASK2_READONLY_DATABASE_URL'; type = 'Generic'; value = 'postgresql://old@postgres:5432/old' },
+                @{ id = 'var-key'; name = 'ANTHROPIC_API_KEY'; type = 'Credential'; value = 'fictional-encrypted-old' })
+            $env:FOLIOCHAIN_MODEL = 'claude-fictional-model-2'
+            try { $r = Invoke-Stack @('up') } finally { $env:FOLIOCHAIN_MODEL = $null }
+            $r.ExitCode | Should -Be 0
+            $langflow = (Get-State $DockerState).langflow
+            $langflow.variables | Should -HaveCount 3
+            $model = $langflow.variables | Where-Object { $_.name -eq 'FOLIOCHAIN_MODEL' }
+            $model.id | Should -Be 'var-model'
+            $model.type | Should -Be 'Generic'
+            $model.value | Should -BeExactly 'claude-fictional-model-2'
+            ($langflow.variables | Where-Object { $_.name -eq 'TASK2_READONLY_DATABASE_URL' }).value | Should -BeExactly $ReaderUrl
+            ($langflow.variables | Where-Object { $_.name -eq 'ANTHROPIC_API_KEY' }).value | Should -BeExactly 'fictional-encrypted-old' -Because 'the API key variable is only LangFlow''s'
+            @($langflow.api_calls | ForEach-Object { "$($_.method) $($_.path)" } | Where-Object { $_ -notlike 'GET *' }) |
+                Should -Be @('PATCH /variables/var-model', 'PATCH /variables/var-url')
+        }
+
+        It 'uses FOLIOCHAIN_MODEL from the environment, trimmed, and the default when it is <Case>' -ForEach @(
+            @{ Case = 'unset'; Value = $null; Expected = 'claude-sonnet-5-5' }
+            @{ Case = 'empty'; Value = ''; Expected = 'claude-sonnet-5-5' }
+            @{ Case = 'set'; Value = ' claude-fictional-override '; Expected = 'claude-fictional-override' }
+        ) {
+            $env:FOLIOCHAIN_MODEL = $Value
+            try { Get-StackModel | Should -BeExactly $Expected } finally { $env:FOLIOCHAIN_MODEL = $null }
+        }
+
+        It 'rejects a FOLIOCHAIN_MODEL that is not a model name before Bitwarden and Docker' {
+            New-Fakes
+            $env:FOLIOCHAIN_MODEL = 'claude "quoted"'
+            try { $r = Invoke-Stack @('up') } finally { $env:FOLIOCHAIN_MODEL = $null }
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'FOLIOCHAIN_MODEL must be a Claude model name'
+            Get-BwCalls | Should -HaveCount 0
+            Get-DockerCalls | Should -HaveCount 0
+        }
+
+        It 'stops before Docker when the API key item is missing and names the store command and the key page' {
+            New-Fakes -NoApiKey
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match ([regex]::Escape("Bitwarden item '$ApiKeyItem' was not found. Store the key first: pwsh scripts/Set-AnthropicKey.ps1 (get a key at https://console.anthropic.com/settings/keys)"))
+            Get-DockerCalls | Should -HaveCount 0
+        }
+
+        It 'stops before Docker when the API key item has <Case>' -ForEach @(
+            @{ Case = 'an empty password'; Password = ''; Pattern = 'has an empty password\. Store the key again: pwsh scripts/Set-AnthropicKey.ps1' }
+            @{ Case = 'a key with a line break'; Password = "fictional`nkey"; Pattern = 'is not one line of printable characters' }
+        ) {
+            New-Fakes -NoApiKey -Items @((New-LoginItem $AdminItem $AdminPassword), (New-LoginItem $ReaderItem $ReaderPassword), (New-LoginItem $ApiKeyItem $Password))
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match $Pattern
+            Get-DockerCalls | Should -HaveCount 0
+        }
+
+        It 'provisions the read-only password on the first run and hands the new one to LangFlow' {
+            New-Fakes -Items @((New-LoginItem $AdminItem $AdminPassword))
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 0
+            $created = ((Get-State $BwState).items | Where-Object { $_.name -eq $ReaderItem }).login.password
+            $created | Should -MatchExactly '^[A-Za-z0-9]{32}$'
+            (Get-State $DockerState).langflow.secrets.PGPASSWORD | Should -BeExactly $created
+            $r.Output | Should -Match 'foliochain task 2 is up'
+        }
+
+        It 'stops before Docker when provisioning the read-only password fails at <Step>, naming the item' -ForEach @(
+            @{ Step = 'create item'; Pattern = 'bw failed to create the item' }
+            @{ Step = 'get item'; Pattern = 'bw failed to read the item back' }
+        ) {
+            New-Fakes -Items @((New-LoginItem $AdminItem $AdminPassword)) -Fail @($Step)
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match $Pattern
+            Get-DockerCalls | Should -HaveCount 0
+        }
+
+        It 'unlocks a locked vault itself and continues; the session reaches neither docker nor the output' {
+            New-Fakes -Status 'locked'
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 0
+            @(Get-BwCalls | Where-Object { $_.args[0] -eq 'unlock' }) | Should -HaveCount 1
+            (Get-State $DockerState).langflow.secrets.ANTHROPIC_API_KEY | Should -BeExactly $ApiKey
+            $env:BW_SESSION | Should -BeNullOrEmpty
+        }
+
+        It 'stops before Docker when the unlock <Case>, and says to rerun stack.ps1 up' -ForEach @(
+            @{ Case = 'fails'; Unlock = 'fail' }
+            @{ Case = 'is cancelled'; Unlock = 'empty' }
+        ) {
+            New-Fakes -Status 'locked' -Unlock $Unlock
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'Bitwarden unlock failed or was cancelled\. Nothing was started; run pwsh task2/stack\.ps1 up again\.'
+            Get-DockerCalls | Should -HaveCount 0
+        }
+
+        It 'names bw login when Bitwarden is logged out' {
+            New-Fakes -Status 'unauthenticated'
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'not logged in\. Run bw login once, then run pwsh task2/stack\.ps1 up again\.'
+            Get-DockerCalls | Should -HaveCount 0
+        }
+
+        It 'fails when the hand-over fails' {
+            New-Fakes -Handover 'fail'
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'Handing the API key and the read-only password to LangFlow failed'
+        }
+
+        It 'fails when the flow is not loaded' {
+            New-Fakes -Flows @()
+            $r = Invoke-Stack @('up') -Timeout 1
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'Setting the LangFlow variables .* or finding the flow, failed'
+        }
+
+        It 'recreates LangFlow on every run, hands the secrets over each time and keeps the variables unique' {
+            New-Fakes
+            (Invoke-Stack @('up')).ExitCode | Should -Be 0
+            $r = Invoke-Stack @('up')
+            $r.ExitCode | Should -Be 0
+            $langflow = (Get-State $DockerState).langflow
+            $langflow.created | Should -Be 2
+            @(Get-DockerCalls | Where-Object { $_.args -contains 'handover' }) | Should -HaveCount 2
+            $langflow.variables | Should -HaveCount 2
+            (Get-State $DockerState).volumes | Should -HaveCount 2
         }
     }
 
@@ -550,7 +804,7 @@ Describe 'task2/stack.ps1' -Skip:$IsWindows {
             Should -Invoke Read-ItemChoice -Times 1 -Exactly -ParameterFilter { $Count -eq 2 }
             Get-BwCommands | Should -Contain 'delete item item-a'
             @(Get-BwCommands | Where-Object { $_ -like 'create*' -or $_ -like 'edit*' }) | Should -HaveCount 0
-            ((Get-State $BwState).items | ForEach-Object id) | Should -Be @('item-b', 'item-r')
+            ((Get-State $BwState).items | ForEach-Object id) | Should -Be @('item-b', 'item-r', 'item-key')
             Assert-NoLeak
 
             # A fresh docker fake, with the repaired vault copied over the new bw fake's default items.
