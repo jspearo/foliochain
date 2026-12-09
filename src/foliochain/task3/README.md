@@ -139,8 +139,9 @@ index works unchanged, with no `documents` rows and an empty `current_documents`
 Index schema version 3 (#10) adds, without changing `documents`: the table `accounting` (one row per `documents` row
 of a month: `category` from `expected-monthly.yaml`, `corrected_net`, `corrected_vat`, `corrected_gross`,
 `correction_unavailable_reason`, `discrepancy`), the table `index_ready` (the readiness record: `month`,
-`documents`, `index_schema_version`, `indexed_at`) and the view `document_facts` (both joined, see
-[Persisted fields](#persisted-fields)). The last step of `record_index`, after every row is recorded, calls the new
+`documents`, `index_schema_version`, `indexed_at`) and the index `accounting_month`; it adds no view. The join of
+`documents` with `accounting` (see [Persisted fields](#persisted-fields)) is done at read time in
+[processed.py](processed.py). The last step of `record_index`, after every row is recorded, calls the new
 mutating tool `index_month_accounting`, which writes the month's accounting rows and its readiness record in one
 commit; node order, routing, gates, duplicates and the counted status are unchanged.
 
@@ -324,7 +325,8 @@ Before any model is built, `ask` checks, in this order, and stops with a one-lin
 
 1. `--month` is not `YYYY-MM`;
 2. `--workdir` does not exist or has no output of the graph (`.foliochain/checkpoints.sqlite`);
-3. the run state, the index or the readiness record is corrupt or unreadable, or its schema version is unsupported;
+3. the run state, the index or the readiness record is corrupt or unreadable, or its schema version is unsupported
+   (a version 3 index must also have every table and column the readiness record and the per-document join read);
 4. there is no readiness record for the month (the run stopped before indexing; the message names where it is);
 5. the working directory holds readiness records of other months only;
 6. `ANTHROPIC_API_KEY` is missing, empty or blank (only when the live model would be built).
@@ -379,7 +381,7 @@ switch back to text order; `LIKE` and `GLOB` stay text patterns.
 
 ### Persisted fields
 
-`month_documents` (and the index view `document_facts`) has per document:
+`month_documents` (built from `documents` joined with `accounting` in [processed.py](processed.py)) has per document:
 
 - from #9, as they are: `doc_id`, `counted`, `non_counted_reason` (`duplicate` or `excluded_by_human`, null when
   counted), `duplicate_of` (the original's id), `status`, `month`, `document_type`, `supplier`, `document_number`,

@@ -11,8 +11,8 @@ excluded or duplicate document that completeness and the Q&A queries (#10) ignor
 
 For the Q&A agent (#10) the indexing step adds ``accounting`` (one row per document row: the supplier's category and
 the corrected amounts, or the reason they are unavailable, computed by code), ``index_ready`` (the readiness record
-of a month, written in the same transaction) and the view ``document_facts`` (documents joined with accounting,
-with the stated amounts under ``stated_*`` names and the non-counted reason). All three are additive (version 3).
+of a month, written in the same transaction) and the index ``accounting_month``. All are additive (version 3); the
+read interface that joins ``documents`` with ``accounting`` lives in :mod:`foliochain.task3.processed`.
 """
 
 from __future__ import annotations
@@ -109,49 +109,8 @@ CREATE TABLE IF NOT EXISTS index_ready (
     index_schema_version INTEGER NOT NULL,
     indexed_at TEXT NOT NULL
 );
-CREATE VIEW IF NOT EXISTS document_facts AS
-SELECT
-    d.doc_id, d.month, d.counted,
-    CASE
-        WHEN d.counted = 1 THEN NULL
-        WHEN d.duplicate_of IS NOT NULL OR d.status IN ('duplicate', 'duplicating') THEN 'duplicate'
-        ELSE 'excluded_by_human'
-    END AS non_counted_reason,
-    d.duplicate_of, d.status, d.document_type, a.category, d.supplier, d.document_number, d.issue_date,
-    d.currency, d.net AS stated_net, d.vat_rate AS stated_vat_rate, d.vat AS stated_vat, d.total AS stated_gross,
-    a.corrected_net, a.corrected_vat, a.corrected_gross, a.correction_unavailable_reason, a.discrepancy,
-    d.attachment_name, d.path, d.source_eml, d.attachment_position
-FROM documents d JOIN accounting a ON a.doc_id = d.doc_id;
 """
 
-# The columns of ``document_facts``, in this order.
-FACT_COLUMNS = (
-    "doc_id",
-    "month",
-    "counted",
-    "non_counted_reason",
-    "duplicate_of",
-    "status",
-    "document_type",
-    "category",
-    "supplier",
-    "document_number",
-    "issue_date",
-    "currency",
-    "stated_net",
-    "stated_vat_rate",
-    "stated_vat",
-    "stated_gross",
-    "corrected_net",
-    "corrected_vat",
-    "corrected_gross",
-    "correction_unavailable_reason",
-    "discrepancy",
-    "attachment_name",
-    "path",
-    "source_eml",
-    "attachment_position",
-)
 ACCOUNTING_COLUMNS = (
     "doc_id",
     "month",

@@ -23,8 +23,8 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from foliochain.task3 import index as idx
 from foliochain.task3 import monthtools as mt
+from foliochain.task3 import processed
 from foliochain.task3 import tools as t
 from foliochain.task3.workspace import INDEX_DB, INDEX_DIR, ToolInputError
 
@@ -176,7 +176,7 @@ AGENT_DESCRIPTIONS = {
         f"Run exactly one row-level SQL SELECT (SQLite) over the one relation {mt.VIEW}: the COUNTED documents of "
         f"the session's month (duplicates and excluded documents are not in it; no other table, view or schema "
         f"exists for the statement). At most {t.QUERY_ROW_LIMIT} rows; 'truncated' says whether more existed. "
-        f"Columns: {', '.join(idx.FACT_COLUMNS)}. Amounts (stated_* as read from the document, corrected_* "
+        f"Columns: {', '.join(processed.FACT_COLUMNS)}. Amounts (stated_* as read from the document, corrected_* "
         "computed by code) are exact decimal strings, compared and ordered by exact value (so are stated_vat_rate "
         "values; COLLATE is refused); corrected_* are null when the correction is unavailable, "
         "with correction_unavailable_reason (no_vat_breakdown, unsupported_vat_rate, not_classified, "

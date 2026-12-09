@@ -7,6 +7,10 @@ LangGraph checkpoint (``.foliochain/checkpoints.sqlite``, opened read-only) and 
 A month counts as **processed** only when its readiness record (table ``index_ready``, written by the indexing step
 in the same commit as the accounting rows) exists, is well-formed and has a supported index schema version.
 Documents whose corrected amounts are unavailable do not affect readiness.
+
+The per-document facts (:data:`FACT_COLUMNS`) are ``documents`` joined with ``accounting`` here, at read time; the
+index stores no view for them. Opening the index checks that every table and column this join and the readiness
+record need can be read, so a damaged index fails before any model is built.
 """
 
 from __future__ import annotations
@@ -26,6 +30,46 @@ from foliochain.task3.workspace import ToolInputError, Workspace
 
 # Index schema versions whose readiness record and accounting rows the agent understands.
 SUPPORTED_INDEX_SCHEMA_VERSIONS = frozenset({3})
+
+# The per-document facts: name and expression over ``documents d JOIN accounting a``, in this order.
+_FACTS = (
+    ("doc_id", "d.doc_id"),
+    ("month", "d.month"),
+    ("counted", "d.counted"),
+    (
+        "non_counted_reason",
+        "CASE WHEN d.counted = 1 THEN NULL "
+        "WHEN d.duplicate_of IS NOT NULL OR d.status IN ('duplicate', 'duplicating') THEN 'duplicate' "
+        "ELSE 'excluded_by_human' END",
+    ),
+    ("duplicate_of", "d.duplicate_of"),
+    ("status", "d.status"),
+    ("document_type", "d.document_type"),
+    ("category", "a.category"),
+    ("supplier", "d.supplier"),
+    ("document_number", "d.document_number"),
+    ("issue_date", "d.issue_date"),
+    ("currency", "d.currency"),
+    ("stated_net", "d.net"),
+    ("stated_vat_rate", "d.vat_rate"),
+    ("stated_vat", "d.vat"),
+    ("stated_gross", "d.total"),
+    ("corrected_net", "a.corrected_net"),
+    ("corrected_vat", "a.corrected_vat"),
+    ("corrected_gross", "a.corrected_gross"),
+    ("correction_unavailable_reason", "a.correction_unavailable_reason"),
+    ("discrepancy", "a.discrepancy"),
+    ("attachment_name", "d.attachment_name"),
+    ("path", "d.path"),
+    ("source_eml", "d.source_eml"),
+    ("attachment_position", "d.attachment_position"),
+)
+FACT_COLUMNS = tuple(name for name, _ in _FACTS)
+_FACTS_SQL = (
+    f"SELECT {', '.join(f'{expression} AS {name}' for name, expression in _FACTS)} "
+    "FROM documents d JOIN accounting a ON a.doc_id = d.doc_id"
+)
+_READINESS_SQL = "SELECT month, documents, index_schema_version, indexed_at FROM index_ready"
 
 # Why a working directory cannot be asked about a month (the CLI's checks 2 to 5, in this order).
 NO_OUTPUT = "no_output"
@@ -202,28 +246,25 @@ def open_index(workspace: Workspace) -> Iterator[sqlite3.Connection]:
             )
         if version not in SUPPORTED_INDEX_SCHEMA_VERSIONS:
             raise FileNotFoundError("the index predates the readiness record")
+        try:  # every table and column the readiness record and the facts need (preparing the statement checks them)
+            conn.execute(f"{_READINESS_SQL} LIMIT 0").fetchall()
+            conn.execute(f"{_FACTS_SQL} LIMIT 0").fetchall()
+            conn.execute("SELECT month FROM accounting LIMIT 0").fetchall()
+        except sqlite3.Error as exc:
+            raise ProcessedMonthError(
+                CORRUPT, f"the document index is corrupt or unreadable (schema version {version}: {exc})"
+            ) from None
         yield conn
 
 
-def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
-    row = conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (name,)).fetchone()
-    return row is not None
-
-
 def all_readiness(conn: sqlite3.Connection) -> list[Readiness]:
-    if not _table_exists(conn, "index_ready"):
-        return []
-    rows = conn.execute("SELECT month, documents, index_schema_version, indexed_at FROM index_ready ORDER BY month")
+    rows = conn.execute(f"{_READINESS_SQL} ORDER BY month")
     return [_readiness(conn, row) for row in rows]
 
 
 def readiness(conn: sqlite3.Connection, month: str) -> Readiness | None:
     """The month's readiness record, or ``None``; a malformed one or an unsupported version is ``CORRUPT``."""
-    if not _table_exists(conn, "index_ready"):
-        return None
-    row = conn.execute(
-        "SELECT month, documents, index_schema_version, indexed_at FROM index_ready WHERE month = ?", (month,)
-    ).fetchone()
+    row = conn.execute(f"{_READINESS_SQL} WHERE month = ?", (month,)).fetchone()
     return None if row is None else _readiness(conn, row)
 
 
@@ -260,10 +301,9 @@ def require_ready(conn: sqlite3.Connection, month: str) -> Readiness:
 
 
 def month_facts(conn: sqlite3.Connection, month: str, *, counted: bool) -> list[dict[str, Any]]:
-    """The month's ``document_facts`` rows, counted or not counted, in source order."""
+    """The month's facts (:data:`FACT_COLUMNS`), counted or not counted, in source order."""
     rows = conn.execute(
-        f"SELECT {', '.join(idx.FACT_COLUMNS)} FROM document_facts WHERE month = ? AND counted = ? "
-        "ORDER BY source_eml, attachment_position",
+        f"{_FACTS_SQL} WHERE d.month = ? AND d.counted = ? ORDER BY d.source_eml, d.attachment_position",
         (month, int(counted)),
     )
-    return [dict(zip(idx.FACT_COLUMNS, row, strict=True)) for row in rows]
+    return [dict(zip(FACT_COLUMNS, row, strict=True)) for row in rows]

@@ -20,7 +20,6 @@ import time
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
-from foliochain.task3 import index as idx
 from foliochain.task3 import processed, sqlguard
 from foliochain.task3.tools import QUERY_ROW_LIMIT, QUERY_TIME_LIMIT, FolioTools, check_month
 from foliochain.task3.workspace import ToolInputError, Workspace
@@ -79,12 +78,12 @@ class MonthTools:
         rows = self._facts(counted=True)
         conn = sqlite3.connect(":memory:", isolation_level=None)
         try:
-            columns = ", ".join(f"{name} {_column_type(name)}" for name in idx.FACT_COLUMNS)
+            columns = ", ".join(f"{name} {_column_type(name)}" for name in processed.FACT_COLUMNS)
             conn.create_collation("DECIMAL", _decimal_order)
             conn.execute(f"CREATE TABLE {VIEW} ({columns})")
             conn.executemany(
-                f"INSERT INTO {VIEW} VALUES ({', '.join('?' * len(idx.FACT_COLUMNS))})",
-                [tuple(row[name] for name in idx.FACT_COLUMNS) for row in rows],
+                f"INSERT INTO {VIEW} VALUES ({', '.join('?' * len(processed.FACT_COLUMNS))})",
+                [tuple(row[name] for name in processed.FACT_COLUMNS) for row in rows],
             )
             conn.execute("PRAGMA query_only = ON")
             conn.set_authorizer(_only_the_view)

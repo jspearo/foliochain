@@ -66,8 +66,8 @@ def ready_rows(workdir: Path) -> list[tuple]:
 
 def facts(workdir: Path) -> dict[str, dict]:
     with sqlite3.connect(index_db(workdir)) as conn:
-        conn.row_factory = sqlite3.Row
-        return {row["doc_id"]: dict(row) for row in conn.execute("SELECT * FROM document_facts")}
+        rows = processed.month_facts(conn, MONTH, counted=True) + processed.month_facts(conn, MONTH, counted=False)
+    return {row["doc_id"]: row for row in rows}
 
 
 # Readiness record (producer: the #9 indexing step)
@@ -262,6 +262,36 @@ def test_check_3_an_unsupported_index_schema_version(special, tmp_path):
     with sqlite3.connect(index_db(copy)) as conn:
         conn.execute("PRAGMA user_version = 99")
     assert_refused(ask_cli(copy, None, "Q"), "schema version 99")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "DROP TABLE accounting",
+        "DROP TABLE index_ready",
+        "ALTER TABLE documents RENAME COLUMN supplier TO vendor",
+        "ALTER TABLE accounting RENAME COLUMN corrected_gross TO gross",
+        "ALTER TABLE index_ready RENAME COLUMN indexed_at TO written_at",
+    ],
+)
+def test_check_3_an_index_without_its_read_interface(special, tmp_path, statement):
+    import shutil
+
+    workdir, _ = special
+    copy = tmp_path / "copy"
+    shutil.copytree(workdir, copy)
+    with sqlite3.connect(index_db(copy)) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(statement)
+    assert_refused(ask_cli(copy, None, "Q"), "corrupt or unreadable", f"schema version {idx.SCHEMA_VERSION}")
+    with pytest.raises(ToolInputError, match="corrupt or unreadable"):
+        mt.MonthTools(copy, MONTH).month_totals(MONTH)
+
+
+def test_the_index_stores_no_view(special):
+    workdir, _ = special
+    with sqlite3.connect(index_db(workdir)) as conn:
+        assert conn.execute("SELECT name FROM sqlite_master WHERE type = 'view'").fetchall() == []
 
 
 def test_check_4_no_readiness_record(tmp_path):
