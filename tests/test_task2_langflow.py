@@ -387,6 +387,14 @@ def report_for(values, key=KEY, **changes):
             "AnthropicModel": {"valid": True, "model": d["FOLIOCHAIN_MODEL"]},
             "SQLComponent": {"valid": True},
         },
+        "bindings": {
+            "AnthropicModel": {
+                "valid": True,
+                "api_key": d["ANTHROPIC_API_KEY"],
+                "model_name": d["FOLIOCHAIN_MODEL"],
+            },
+            "SQLComponent": {"valid": True, "database_url": d["TASK2_READONLY_DATABASE_URL"]},
+        },
         "process_env": {name: d[name] for name in smoke.SECRETS},
     }
     for path, value in changes.items():
@@ -445,6 +453,44 @@ def test_compare_fails_when_the_playground_build_keeps_the_old_model():
     assert smoke.compare(report, KEY, NEW, OLD) == [
         "FOLIOCHAIN_MODEL in the Playground build of AnthropicModel: stale: still the value before the change"
     ]
+
+
+BINDINGS = [
+    ("AnthropicModel", "api_key", "ANTHROPIC_API_KEY"),
+    ("AnthropicModel", "model_name", "FOLIOCHAIN_MODEL"),
+    ("SQLComponent", "database_url", "TASK2_READONLY_DATABASE_URL"),
+]
+
+
+@pytest.mark.parametrize(("component", "field", "name"), BINDINGS)
+def test_compare_fails_when_a_component_stays_bound_to_the_old_value(component, field, name):
+    # The variable store and the Playground build are current; only the built component still holds the old value.
+    report = report_for(NEW)
+    report["bindings"][component][field] = smoke.digest(KEY, OLD[name])
+    failures = smoke.compare(report, KEY, NEW, OLD)
+    assert failures == [f"{name} bound to {component}.{field}: stale: still the value before the change"]
+    assert_no_value(failures)
+
+
+@pytest.mark.parametrize(("component", "field", "name"), BINDINGS)
+def test_compare_fails_when_a_component_binding_is_missing_or_wrong(component, field, name):
+    report = report_for(NEW)
+    del report["bindings"][component][field]
+    assert smoke.compare(report, KEY, NEW, OLD) == [f"{name} bound to {component}.{field}: missing"]
+    other = next(n for n in ("FOLIOCHAIN_MODEL", "TASK2_READONLY_DATABASE_URL") if n != name)
+    report["bindings"][component][field] = smoke.digest(KEY, NEW[other])
+    failures = smoke.compare(report, KEY, NEW, OLD)
+    assert failures == [f"{name} bound to {component}.{field}: wrong value: the value of another variable"]
+    assert_no_value(failures)
+
+
+@pytest.mark.parametrize("component", ["AnthropicModel", "SQLComponent"])
+def test_compare_fails_when_a_component_build_fails_or_is_not_reported(component):
+    report = report_for(NEW)
+    report["bindings"][component] = {"valid": False, "error": "build raised ValueError"}
+    assert smoke.compare(report, KEY, NEW, OLD) == [f"component build of {component}: build raised ValueError"]
+    del report["bindings"][component]
+    assert smoke.compare(report, KEY, NEW, OLD) == [f"component build of {component}: not built"]
 
 
 def test_compare_fails_when_a_variable_holds_another_variables_value():
@@ -511,6 +557,8 @@ def test_the_probe_source_carries_the_key_and_the_component_ids(flow):
     compile(source, "probe", "exec")
     assert KEY.hex() in source and flow["id"] in source
     assert node(flow, flowcheck.ANTHROPIC)["id"] in source and node(flow, flowcheck.SQL)["id"] in source
+    # The bound values come from the graph code the Playground build runs, not from the variable store.
+    assert "build_graph_from_db_no_cache" in source and "graph.build_vertex(" in source
     assert smoke.parse_probe('noise\nFOLIOCHAIN-PROBE {"flows_with_id": 1}\n') == {"flows_with_id": 1}
     with pytest.raises(smoke.CheckFailed):
         smoke.parse_probe("Traceback ...")

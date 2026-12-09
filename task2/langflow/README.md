@@ -149,6 +149,9 @@ uv run python -m foliochain.task2.smoke                        # Docker: throw-a
   - the flow is present exactly once;
   - each variable is stored with the right type and resolves to the current value, never the old one;
   - Playground builds of the Anthropic model (with the current model name) and the SQL tool succeed;
+  - the built components hold the current values: the Claude client its API key and model name, the SQL tool its
+    database URL (built again inside the container through the same graph code as the Playground build, because
+    the Playground response masks the key and leaves out the URL);
   - the LangFlow process has the current `ANTHROPIC_API_KEY` and `PGPASSWORD`;
   - `docker inspect` contains none of the values.
 

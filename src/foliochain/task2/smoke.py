@@ -17,6 +17,11 @@ as keyed digests (HMAC-SHA256 with a random key of this run, never the values):
   hold a value (only ``ANTHROPIC_API_KEY`` may);
 - the Playground build (``POST /api/v1/build/{flow_id}/flow``, stopped at one component) of the Anthropic model,
   with the model name it was built with, and of the SQL tool;
+- the values the built components are bound to: the probe builds both components again through the same graph code
+  the Playground build runs for a stored flow (``build_graph_from_db_no_cache``, then ``Graph.build_vertex``), in its
+  own process so that it can read the built objects, and reports the API key and model name the ``ChatAnthropic``
+  client was constructed with and the database URL the SQL tool's component holds (the Playground response masks the
+  key and does not include the URL);
 - ``ANTHROPIC_API_KEY`` and ``PGPASSWORD`` in the LangFlow process environment.
 
 It also checks that no fictional value is in ``docker inspect`` of the LangFlow container. Then it changes all four
@@ -45,7 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from foliochain.task2.dbcheck import free_port, project_objects
-from foliochain.task2.flow import ANTHROPIC, SQL, nodes_by_type
+from foliochain.task2.flow import ANTHROPIC, REFERENCES_A, SQL, nodes_by_type
 from foliochain.task2.seed import REPO_ROOT
 
 COMPOSE_FILE = REPO_ROOT / "task2" / "docker-compose.yml"
@@ -141,6 +146,20 @@ def compare(
     if reason:
         failures.append(f"{MODEL} in the Playground build of {ANTHROPIC}: {reason}")
 
+    # What the built components hold, not what the variable store holds: a component bound to an old value fails
+    # here even when the variables above are current.
+    bindings = report.get("bindings", {})
+    for component in (ANTHROPIC, SQL):
+        bound = bindings.get(component) or {}
+        if bound.get("valid") is not True:
+            failures.append(f"component build of {component}: {bound.get('error') or 'not built'}")
+            continue
+        for (kind, field), name in REFERENCES_A.items():
+            if kind == component:
+                reason = classify(name, bound.get(field), key, expected, previous)
+                if reason:
+                    failures.append(f"{name} bound to {component}.{field}: {reason}")
+
     process = report.get("process_env", {})
     for name in SECRETS:
         reason = classify(name, process.get(name), key, expected, previous)
@@ -182,7 +201,7 @@ def events(raw):
         if line.strip():
             yield json.loads(line)
 
-report = {"variables": {}, "builds": {}, "process_env": {}}
+report = {"variables": {}, "builds": {}, "bindings": {}, "process_env": {}}
 status, raw = api("GET", "/auto_login")
 token = json.loads(raw)["access_token"]
 
@@ -253,6 +272,43 @@ for kind, component in BUILDS.items():
                     done = True
             time.sleep(0.5)
     report["builds"][kind] = entry
+
+async def bind():
+    # The graph code the Playground build runs for a stored flow, in this process so that the built objects can be
+    # read: the key and model the ChatAnthropic client holds, and the URL of the component behind the SQL tool.
+    import uuid
+    from langflow.api.utils.flow_utils import build_graph_from_db_no_cache
+    from langflow.services.deps import session_scope
+    from langflow.services.utils import register_all_service_factories
+
+    register_all_service_factories()
+    async with session_scope() as session:
+        graph = await build_graph_from_db_no_cache(uuid.UUID(FLOW_ID), session)
+    for kind, component in BUILDS.items():
+        try:
+            built = await graph.build_vertex(vertex_id=component, user_id=graph.user_id, inputs_dict={})
+            entry = {"valid": bool(built.valid), "error": None if built.valid else "build failed"}
+            results = built.vertex.results or {}
+            if kind == "AnthropicModel":
+                model = results.get("model_output")
+                key = getattr(model, "anthropic_api_key", None)
+                key = key.get_secret_value() if hasattr(key, "get_secret_value") else key
+                entry["api_key"] = digest(key) if key else None
+                name = getattr(model, "model", None)
+                entry["model_name"] = digest(name) if name else None
+            else:
+                tools = results.get("component_as_tool") or []
+                urls = {getattr(getattr(tool, "_component", None), "database_url", None) for tool in tools}
+                url = urls.pop() if len(urls) == 1 else None
+                entry["database_url"] = digest(url) if url else None
+        except Exception as error:
+            entry = {"valid": False, "error": "build raised " + type(error).__name__}
+        report["bindings"][kind] = entry
+
+try:
+    asyncio.run(bind())
+except Exception as error:
+    report["bindings"] = {kind: {"valid": False, "error": "graph raised " + type(error).__name__} for kind in BUILDS}
 
 try:
     with open("/proc/1/environ", "rb") as f:
@@ -365,6 +421,7 @@ class Smoke:
             self.ok(
                 "flow present once; ANTHROPIC_API_KEY (Credential), FOLIOCHAIN_MODEL and TASK2_READONLY_DATABASE_URL "
                 "(Generic) resolve to this round's values; Playground builds of the model and the SQL tool succeed; "
+                "the built model holds this round's API key and model name and the SQL tool this round's URL; "
                 "the LangFlow process has this round's ANTHROPIC_API_KEY and PGPASSWORD"
             )
 
