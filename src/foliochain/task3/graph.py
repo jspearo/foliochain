@@ -430,6 +430,8 @@ def build_graph(deps: GraphDeps) -> StateGraph:
                     classification=doc["fields"] if doc["status"] == "duplicate" else None,
                     decision_source=doc["decision_source"], duplicate_of=doc["duplicate_of"],
                 )  # fmt: skip
+        # The index is complete: the accounting rows and the readiness record of the Q&A agent (#10), one commit.
+        await tools.call(t.INDEX_ACCOUNTING, month=state["month"])
         return {"index_checked": True}
 
     async def validate_vat(state: MonthState) -> dict[str, Any]:

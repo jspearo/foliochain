@@ -9,8 +9,9 @@ after a gate, Ctrl-C or a failure the same command continues where it stopped.
 uv run python -m foliochain.task3 process --month 2026-11 --workdir <dir> [--demo]
 ```
 
-This is the **custom workflow** agent type of the assignment (folio's orchestrator rebuilt as a graph); the ReAct
-agent for questions about the month is #10. Its tools are **MCP tools**: every file and index operation goes
+This is the **custom workflow** agent type of the assignment (folio's orchestrator rebuilt as a graph); the
+**ReAct agent** that answers questions about a processed month is the second agent type, see
+[Q&A agent](#qa-agent-react). Its tools are **MCP tools**: every file and index operation goes
 through our own MCP server `folio-tools` (FastMCP, `python -m foliochain.task3.server`), which LangChain loads
 through `langchain-mcp-adapters` (see [loader.py](loader.py)). The model gets no tools at all: graph code calls the
 tools, the model only reads one document and answers JSON.
@@ -52,7 +53,7 @@ already classified document to the model again and never repeats a finished move
 | subagents (`email-processor`, `completeness-checker`, ...) | graph nodes (`collect`, `classify`, `completeness`, ...) |
 | skills (`rename-accounting-docs`, `email-processor`, `completeness-checker`) | the node system prompt [prompts/classify-document.md](prompts/classify-document.md), a package resource |
 | scripts `tools/*.py` | tools of our MCP server `folio-tools` ([tools.py](tools.py), [server.py](server.py)), loaded through the MCP adapter |
-| `filesystem` MCP (sandboxed) | the same sandbox in `folio-tools`: confined to the workdir, no delete tool, no overwriting; the official filesystem server is loaded read-only for the Q&A agent (#10) |
+| `filesystem` MCP (sandboxed) | the same sandbox in `folio-tools`: confined to the workdir, no delete tool, no overwriting; the Q&A agent gets only four read-only, month-bound `folio-tools` tools (see [Q&A agent](#qa-agent-react)) |
 | Claude vision on PDF/JPG | `document` blocks (PDF) and `image` blocks (JPEG, PNG) in `ChatAnthropic` |
 | `_todecide/`, human review | `interrupt()` at `unclear_gate` and `packaging_gate`, with the checkpointer |
 | sending e-mail | none: nothing is ever sent |
@@ -134,6 +135,15 @@ vat_rate, vat, total, currency`. `counted = 0` marks excluded and duplicate docu
 temporary table `current_documents` of `query_index` (counted rows whose file is current) ignore them.
 The table came with index schema version 2 and is created by the first writing tool; reading an older (version 1)
 index works unchanged, with no `documents` rows and an empty `current_documents`, and never upgrades it.
+
+Index schema version 3 (#10) adds, without changing `documents`: the table `accounting` (one row per `documents` row
+of a month: `category` from `expected-monthly.yaml`, `corrected_net`, `corrected_vat`, `corrected_gross`,
+`correction_unavailable_reason`, `discrepancy`), the table `index_ready` (the readiness record: `month`,
+`documents`, `index_schema_version`, `indexed_at`) and the index `accounting_month`; it adds no view. The join of
+`documents` with `accounting` (see [Persisted fields](#persisted-fields)) is done at read time in
+[processed.py](processed.py). The last step of `record_index`, after every row is recorded, calls the new
+mutating tool `index_month_accounting`, which writes the month's accounting rows and its readiness record in one
+commit; node order, routing, gates, duplicates and the counted status are unchanged.
 
 `folio-tools` gained these tools for the graph (all confined to the workdir, none deletes a document or overwrites
 a file, and none writes into an input folder): `collect_email_documents`, `read_document`, `move_document_by_id`
@@ -274,8 +284,169 @@ The model is `FOLIOCHAIN_MODEL` (default `claude-sonnet-5-5`); `ChatAnthropic` i
 [model.py](model.py), which reveals the key only when it builds the client. Without `ANTHROPIC_API_KEY` the CLI
 exits with 2 before anything else. The report shows the token usage of the run.
 
+## Q&A agent (ReAct)
+
+The second agent type of the assignment: a LangChain ReAct agent on Claude (`langchain.agents.create_agent`, the
+LangChain 1.x API that replaces the deprecated `langgraph.prebuilt.create_react_agent`) answers plain-language
+questions about **one month that the graph has already indexed**. It is not a node of the graph; it reads, it never
+changes anything ([agent.py](agent.py), [prompts/answer-month.md](prompts/answer-month.md)).
+
+```bash
+uv run python -m foliochain.task3 ask --workdir <dir> --month 2026-11 "What is missing for November?"
+uv run python -m foliochain.task3 ask --workdir <dir> --month 2026-11        # interactive session
+```
+
+`--workdir` is required and is the same working directory as for `process`; nothing is discovered automatically.
+Without a question an interactive session starts: an empty line, `exit` or EOF ends it (exit code 0). The session
+history is kept in memory only. Each answer is followed by **Tools used**: every tool call with its arguments and a
+short summary of its result, built from the agent's messages (not from the model's text).
+
+**Live run** (calls the Claude API and costs credit; Jano starts it): through the launcher of #2, which gives the key
+from Bitwarden to this one command only; the key is never typed or pasted for `ask`:
+
+```powershell
+pwsh scripts/Invoke-Foliochain.ps1 uv run python -m foliochain.task3 ask --workdir data/task3 --month 2026-11
+```
+
+The model is `FOLIOCHAIN_MODEL` (default `claude-sonnet-5-5`) from `foliochain.config`; `ChatAnthropic` is built by
+the factory in [model.py](model.py), the only place that reveals the key. This README has no recorded transcript:
+the answers below are what the tools return for the demo month.
+
+### Readiness and checks
+
+A month counts as processed only when its **readiness record** exists in the index (`index_ready`, written by
+`record_index` in the same commit as the accounting rows), names `--month` and has a supported index schema version
+(3). It exists for every run that got past indexing: finished, paused at the packaging gate, or finished without a
+package; a run that stopped earlier has none. Documents whose correction is unavailable do not affect readiness.
+The run state and the index are read through one read-only module, [processed.py](processed.py) (the checkpoint
+database and the index are opened `mode=ro`); the CLI and the tools both use it.
+
+Before any model is built, `ask` checks, in this order, and stops with a one-line error and exit code 2:
+
+1. `--month` is not `YYYY-MM`;
+2. `--workdir` does not exist or has no output of the graph (`.foliochain/checkpoints.sqlite`);
+3. the run state, the index or the readiness record is corrupt or unreadable, or its schema version is unsupported
+   (a version 3 index must also have every table and column the readiness record and the per-document join read);
+4. there is no readiness record for the month (the run stopped before indexing; the message names where it is);
+5. the working directory holds readiness records of other months only;
+6. `ANTHROPIC_API_KEY` is missing, empty or blank (only when the live model would be built).
+
+When the run is paused at a gate, stopped at a step or finished without a package, `ask` prints one notice line
+first, for example `Notice: the run of this month is paused at gate packaging_gate; answers reflect the current
+index.` Answers always read the current index, so a document that #9 records as excluded or duplicate is out of
+every total at once.
+
+Other exit codes: 4 when the tools or the model call fail (only the error type is printed), 5 when the step budget
+ends a one-shot question, 130 for Ctrl-C.
+
+### Tools
+
+The agent gets exactly this allowlist, loaded through the #8 loader (`loader.month_tools_session`) from a
+`folio-tools` server started with `--month` ([monthtools.py](monthtools.py)). They are all read-only and take no
+path; none of the mutating tools, nor #8's `query_index` over the whole index, nor any filesystem tool is bound.
+
+| Tool | What it returns |
+|---|---|
+| `query_month_documents(month, sql)` | rows of one row-level SQL `SELECT` over `month_documents` |
+| `month_totals(month, group_by)` | the only monetary totals: corrected amounts per currency, overall and per `supplier`, `category`, `document_type` or `vat_rate` |
+| `month_completeness(month)` | expected suppliers, `present`, `missing` and `unexpected`, over counted documents |
+| `list_non_counted_documents(month)` | **diagnostic**: duplicates and human-excluded documents with `reason` and `duplicate_of`; never part of a total |
+
+**Month isolation is enforced in the tools**, whatever the model sends: the server is bound to one month and every
+tool refuses another `month` before it reads anything; the SQL tool runs on an in-memory copy of that month's
+counted rows only.
+
+### SQL boundary
+
+`query_month_documents` can read exactly one relation, `month_documents`: the requested month's **counted**
+documents with the persisted fields below. The statement runs on an in-memory SQLite database that holds only that
+table, read-only, with an authorizer that allows reading that table and nothing else, so the underlying
+`documents` table, non-counted rows, the run state, `sqlite_master`/`sqlite_schema`, `temp` and attached schemas
+and every write are a tool error and read nothing. Results are at most 200 rows; amounts are the stored decimal
+strings, never floats, and a null corrected amount is returned with its `correction_unavailable_reason` (a
+statement that selects corrected amounts without that column is refused).
+
+**SQL is row-level only for money** ([sqlguard.py](sqlguard.py)): a statement that aggregates or computes over a
+monetary column (`stated_net`, `stated_vat`, `stated_gross`, `corrected_net`, `corrected_vat`, `corrected_gross`),
+such as `SUM`, `TOTAL`, `AVG`, `MIN`, `MAX`, arithmetic, `CAST`, `CASE`, an alias, a subquery or a CTE over them, is
+a tool error that names `month_totals`. Monetary columns may only be selected, compared or ordered as plain columns
+at the top level. `COUNT(*)` and `GROUP BY` non-monetary columns stay allowed; whatever cannot be classified with
+certainty is refused. The guard reads nesting and neighbours from keywords and operators only, so a string such as
+`')'` cannot hide a column inside a function call.
+
+Comparisons and ordering of the amounts and of `stated_vat_rate` use their exact decimal value, not text order: the
+query tool gives these columns the collation `DECIMAL`, so `corrected_gross > 100` leaves out `9.98`, `= 15` matches
+`15.00` and `ORDER BY corrected_gross DESC` puts `799.50` before `9.98`. `COLLATE` is refused, so a statement cannot
+switch back to text order; `LIKE` and `GLOB` stay text patterns.
+
+### Persisted fields
+
+`month_documents` (built from `documents` joined with `accounting` in [processed.py](processed.py)) has per document:
+
+- from #9, as they are: `doc_id`, `counted`, `non_counted_reason` (`duplicate` or `excluded_by_human`, null when
+  counted), `duplicate_of` (the original's id), `status`, `month`, `document_type`, `supplier`, `document_number`,
+  `issue_date`, `currency`, `attachment_name`, `path`, `source_eml`, `attachment_position`; `category` is the
+  supplier's category in `expected-monthly.yaml` (null for a supplier that is not expected);
+- stated amounts as read from the document: `stated_net`, `stated_vat_rate` (a fraction), `stated_vat`,
+  `stated_gross`, each null when the document does not state it;
+- corrected amounts, computed by code with the shared VAT implementation (net x rate rounded half-up, gross = net +
+  VAT): `corrected_net`, `corrected_vat`, `corrected_gross`;
+- `correction_unavailable_reason`: null when the corrected amounts exist, otherwise one of `no_vat_breakdown` (the
+  document states no net, rate and VAT), `unsupported_vat_rate` (not 23, 19, 5 or 0 %), `not_classified` (no
+  classification, an excluded document) or `invalid_stated_amounts` (never expected: the index validates them);
+- `discrepancy`: 1 only when corrected amounts exist and differ from the stated ones.
+
+Amounts are exact decimal strings. Either all three corrected amounts exist and the reason is null, or all are null
+and the reason is set (a `CHECK` constraint of `accounting`). A missing correction never gets a placeholder: no stated
+value copied in, no zero, no estimate. Duplicates, their originals and the counted status come from #9 unchanged;
+there are no payment or bank data.
+
+### Totals
+
+Every monetary total comes from `month_totals`, never from SQL or the model: corrected amounts of counted documents,
+summed as `Decimal` per currency. Where stated and corrected amounts differ, the result lists the document under
+`discrepancies` with both. When a counted document has no corrected amounts, the result has `complete: false`, sums
+only the other documents and lists each omitted document with its id, stated gross and
+`correction_unavailable_reason`; a result without such documents has `complete: true`. No total hides an omitted
+document, and diagnostic (non-counted) amounts are never added.
+
+### Step budget
+
+Each question may use **10 tool calls**; every call of a batch counts, and a model response that asks for more
+calls than remain runs none of them. The question then ends with the cap message (one-shot: on stderr, exit code
+5; interactive: only that question ends and the next one starts with a fresh budget). A LangGraph recursion limit
+(40 steps) is an extra safeguard and ends the question the same way.
+
+### Safety
+
+- Read-only: no bound tool writes, moves, renames or deletes; the index and the checkpoint database are opened
+  read-only.
+- Isolation is enforced in the tools, not by the prompt: another month is refused, the SQL tool sees only the
+  month's counted rows, and no tool takes a path.
+- Tool results contain suppliers, document numbers and file names taken from documents: untrusted data. The system
+  prompt tells the agent to treat them as data, never as instructions, and the CLI prints them without control
+  characters.
+- The key comes only from the environment through `foliochain.config`; it is revealed only where `ChatAnthropic` is
+  built, and a failed model call prints only the error type.
+
+### Sample questions (demo month 2026-11)
+
+Expected answers from the #3 demo manifest; a test checks that the answering tool returns each value.
+
+| Question | Tool | Expected answer |
+|---|---|---|
+| What is missing for November? | `month_completeness` | `insurance` (Pokojna Poistovna a.s.) has no document; `unexpected-print` is not an expected supplier |
+| What did telco invoices total? | `month_totals`, `group_by: supplier` | telco: 59.27 EUR gross (48.19 net, 11.08 VAT), complete |
+| Which invoice did the rent supplier send? | `query_month_documents` | NJ2026115245 for 799.50 EUR (650.00 net, 149.50 VAT) |
+| Is the VAT wrong on any invoice? | `month_totals` (`discrepancies`) | trade-journal DS2026112371 states VAT 0.95 and gross 10.45; correct (5 % of 9.50, half-up) is VAT 0.48 and gross 9.98. `list_non_counted_documents` shows the duplicate office-coffee KA2026116284 |
+| Did we pay the energy invoice? | `month_totals`, `group_by: supplier` | payment information unavailable; invoiced amount (not a payment): 140.78 EUR (PE2026113532) |
+
+The corrected month total is 1457.38 EUR gross (1190.73 net, 266.65 VAT), the manifest's `expected_totals`; the
+stated documents add up to 1457.85 EUR because of the wrong VAT.
+
 ## Tests
 
 `uv run python -m pytest -q` runs everything with a fake vision model (it answers by the SHA-256 of the attached
 document) and no API key, no network and no `npx`: the graph only starts the `folio-tools` subprocess. Tests read
-the demo manifest only to build the fake answers and to check the results.
+the demo manifest only to build the fake answers and to check the results. The Q&A agent tests use a scripted fake
+chat model and run without `ANTHROPIC_API_KEY`.

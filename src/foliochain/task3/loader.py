@@ -20,6 +20,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import StdioConnection
 from langchain_mcp_adapters.tools import load_mcp_tools
 
+from foliochain.task3.monthtools import AGENT_TOOLS
 from foliochain.task3.server import SERVER_NAME
 from foliochain.task3.tools import MUTATING_TOOLS, READ_ONLY_TOOLS
 
@@ -64,6 +65,13 @@ def folio_tools_connection(working_dir: str | os.PathLike[str]) -> StdioConnecti
         "command": sys.executable,
         "args": ["-m", "foliochain.task3.server", "--root", str(_root(working_dir))],
     }
+
+
+def month_tools_connection(working_dir: str | os.PathLike[str], month: str) -> StdioConnection:
+    """``folio-tools`` with the Q&A agent's tools bound to ``month`` (#10)."""
+    connection = folio_tools_connection(working_dir)
+    connection["args"] = [*connection["args"], "--month", month]
+    return connection
 
 
 def filesystem_connection(
@@ -139,3 +147,28 @@ async def load_tools(
     folio = await client.get_tools(server_name=SERVER_NAME)
     filesystem = await client.get_tools(server_name=FS_SERVER_NAME)
     return select_tools(folio, filesystem, read_only=read_only)
+
+
+def select_agent_tools(folio: Iterable[BaseTool]) -> list[BaseTool]:
+    """Exactly the Q&A agent's allowlist :data:`~foliochain.task3.monthtools.AGENT_TOOLS`, in that order.
+
+    Every other ``folio-tools`` tool (the mutating ones, ``query_index`` over the whole index, ``read_document``,
+    ``list_folder``, ...) is left out; a missing allowlisted tool is an error.
+    """
+    by_name = {tool.name: tool for tool in folio}
+    missing = [name for name in AGENT_TOOLS if name not in by_name]
+    if missing:
+        raise RuntimeError(f"{SERVER_NAME} does not offer the agent tools {missing}")
+    return [by_name[name] for name in AGENT_TOOLS]
+
+
+@asynccontextmanager
+async def month_tools_session(working_dir: str | os.PathLike[str], month: str) -> AsyncIterator[list[BaseTool]]:
+    """The Q&A agent's allowlisted tools for ``month`` over one ``folio-tools`` stdio session (#10).
+
+    A refused call (another month, a refused SQL statement) comes back to the model as a tool message with
+    ``status="error"``; the agent run does not stop.
+    """
+    client = MultiServerMCPClient({SERVER_NAME: month_tools_connection(working_dir, month)})
+    async with client.session(SERVER_NAME) as session:
+        yield select_agent_tools(await load_mcp_tools(session, server_name=SERVER_NAME, handle_tool_errors=True))

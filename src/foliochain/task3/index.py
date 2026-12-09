@@ -8,6 +8,11 @@ The monthly graph (#9) adds ``documents``: one row per collected attachment, key
 derived from the SHA-256, the source ``.eml`` and the attachment position, so byte-identical attachments from
 different e-mails keep separate rows. Rows are never merged by SHA-256 or by path; ``counted`` = 0 marks an
 excluded or duplicate document that completeness and the Q&A queries (#10) ignore. Only collect creates rows.
+
+For the Q&A agent (#10) the indexing step adds ``accounting`` (one row per document row: the supplier's category and
+the corrected amounts, or the reason they are unavailable, computed by code), ``index_ready`` (the readiness record
+of a month, written in the same transaction) and the index ``accounting_month``. All are additive (version 3); the
+read interface that joins ``documents`` with ``accounting`` lives in :mod:`foliochain.task3.processed`.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ from urllib.parse import quote
 
 from foliochain.task3.workspace import INDEX_DB, INDEX_DIR, ToolInputError, Workspace
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS identities (
@@ -81,7 +86,41 @@ CREATE TABLE IF NOT EXISTS documents (
     UNIQUE (source_eml, attachment_position)
 );
 CREATE INDEX IF NOT EXISTS documents_month ON documents(month);
+CREATE TABLE IF NOT EXISTS accounting (
+    doc_id TEXT PRIMARY KEY REFERENCES documents(doc_id),
+    month TEXT NOT NULL,
+    category TEXT,
+    corrected_net TEXT,
+    corrected_vat TEXT,
+    corrected_gross TEXT,
+    correction_unavailable_reason TEXT,
+    discrepancy INTEGER NOT NULL DEFAULT 0,
+    CHECK (
+        (corrected_net IS NOT NULL AND corrected_vat IS NOT NULL AND corrected_gross IS NOT NULL
+            AND correction_unavailable_reason IS NULL)
+        OR (corrected_net IS NULL AND corrected_vat IS NULL AND corrected_gross IS NULL
+            AND correction_unavailable_reason IS NOT NULL AND discrepancy = 0)
+    )
+);
+CREATE INDEX IF NOT EXISTS accounting_month ON accounting(month);
+CREATE TABLE IF NOT EXISTS index_ready (
+    month TEXT PRIMARY KEY,
+    documents INTEGER NOT NULL,
+    index_schema_version INTEGER NOT NULL,
+    indexed_at TEXT NOT NULL
+);
 """
+
+ACCOUNTING_COLUMNS = (
+    "doc_id",
+    "month",
+    "category",
+    "corrected_net",
+    "corrected_vat",
+    "corrected_gross",
+    "correction_unavailable_reason",
+    "discrepancy",
+)
 
 DOCUMENT_COLUMNS = (
     "doc_id",
@@ -281,3 +320,21 @@ def month_documents(conn: sqlite3.Connection, month: str) -> list[dict[str, obje
 
 def set_document_path(conn: sqlite3.Connection, doc_id: str, path: str) -> None:
     conn.execute("UPDATE documents SET path = ? WHERE doc_id = ?", (path, doc_id))
+
+
+def replace_month_accounting(
+    conn: sqlite3.Connection, month: str, rows: list[dict[str, object]], indexed_at: str
+) -> None:
+    """Replace the month's accounting rows and write its readiness record, in the caller's transaction."""
+    conn.execute("DELETE FROM accounting WHERE month = ?", (month,))
+    conn.executemany(
+        f"INSERT INTO accounting ({', '.join(ACCOUNTING_COLUMNS)}) "
+        f"VALUES ({', '.join(':' + name for name in ACCOUNTING_COLUMNS)})",
+        rows,
+    )
+    conn.execute(
+        "INSERT INTO index_ready (month, documents, index_schema_version, indexed_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(month) DO UPDATE SET documents = excluded.documents, "
+        "index_schema_version = excluded.index_schema_version, indexed_at = excluded.indexed_at",
+        (month, len(rows), SCHEMA_VERSION, indexed_at),
+    )
